@@ -26,7 +26,7 @@ enum class UpdateChannel(val branch: String) {
 }
 
 data class ActionsUpdate(
-    val runId: Long,
+    val artifactId: Long,
     val versionCode: Int,
     val size: Long,
     val digest: String,
@@ -34,13 +34,11 @@ data class ActionsUpdate(
     val date: String,
     val channel: UpdateChannel,
 ) {
-    val downloadUrl: String get() = artifactDownloadUrl(runId, versionCode, foss = !BuildConfig.CAST_AVAILABLE)
+    val downloadUrl: String get() = artifactDownloadUrl(artifactId)
 }
 
-internal fun artifactDownloadUrl(runId: Long, versionCode: Int, foss: Boolean): String {
-    val variant = if (foss) "Foss" else "Gms"
-    return "https://nightly.link/jbuilds-g/vivi-music/actions/runs/$runId/Vivi-$variant-universal-release-vc$versionCode.zip"
-}
+internal fun artifactDownloadUrl(id: Long): String =
+    "https://nightly.link/jbuilds-g/vivi-music/actions/artifacts/$id.zip"
 
 internal fun updateArtifactVersion(name: String, foss: Boolean): Int? {
     val variant = if (foss) "Foss" else "Gms"
@@ -75,7 +73,7 @@ private fun latestBuild(channel: UpdateChannel, foss: Boolean): ActionsUpdate? {
             val digest = artifact.optString("digest").removePrefix("sha256:")
             if (artifact.getBoolean("expired") || !digest.matches(Regex("[0-9a-f]{64}"))) continue
             return ActionsUpdate(
-                runId = runId,
+                artifactId = artifact.getLong("id"),
                 versionCode = version,
                 size = artifact.getLong("size_in_bytes"),
                 digest = digest,

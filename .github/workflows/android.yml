@@ -123,13 +123,14 @@ jobs:
       - name: Verify public updater download
         if: github.event_name == 'push'
         env:
+          ARTIFACT_ID: ${{ steps.updater-artifact.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.updater-artifact.outputs.artifact-digest }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/vivi-update-check"
           cd "$RUNNER_TEMP/vivi-update-check"
           curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
-            "https://nightly.link/jbuilds-g/vivi-music/actions/runs/$GITHUB_RUN_ID/Vivi-${{ matrix.flavor }}-universal-release-vc$FORK_UPDATE_VERSION_CODE.zip" \
+            "https://nightly.link/jbuilds-g/vivi-music/actions/artifacts/$ARTIFACT_ID.zip" \
             --output update.zip
           printf '%s  update.zip\n' "$ARTIFACT_DIGEST" | sha256sum --check
           unzip -t update.zip "Vivi-${{ matrix.flavor }}-universal-release.apk"

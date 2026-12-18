@@ -334,7 +334,7 @@ fun UpdateScreen(navController: NavHostController) {
                                                 val build = currentStatus.build
                                                 val downloadRequest = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
                                                     .setInputData(workDataOf(
-                                                        "run_id" to build.runId,
+                                                        "artifact_id" to build.artifactId,
                                                         "version_code" to build.versionCode,
                                                         "size" to build.size,
                                                         "digest" to build.digest,
