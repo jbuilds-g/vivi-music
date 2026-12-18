@@ -1,0 +1,56 @@
+name: Crossfade debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/crossfade-debug.yml'
+      - 'app/src/**/playback/**'
+      - 'app/src/**/PlayerSettings.kt'
+
+permissions:
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: ./.github/actions/setup-fftw
+      - name: Prepare debug signing key
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+      - name: Test audio transitions and build universal FOSS debug APK
+        run: |
+          bash gradlew :app:testUniversalFossDebugUnitTest \
+            --tests 'com.music.vivi.playback.CrossfadeMathTest' \
+            --tests 'com.music.vivi.playback.AudioPlaybackMathTest' \
+            :app:assembleUniversalFossDebug --no-configuration-cache --console=plain
+      - name: Verify installed manifest flags
+        run: |
+          set -euo pipefail
+          apk=(app/build/outputs/apk/universalFoss/debug/*.apk)
+          test -f "${apk[0]}"
+          for file in "${apk[@]}"; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest debuggable "$file" | grep -Fx true
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vivi-universal-foss-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/universalFoss/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

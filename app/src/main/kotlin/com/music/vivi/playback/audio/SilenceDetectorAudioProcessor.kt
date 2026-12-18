@@ -8,6 +8,7 @@ package com.music.vivi.playback.audio
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.music.vivi.playback.MixMeter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -24,6 +25,8 @@ class SilenceDetectorAudioProcessor(
     private val silenceThreshold: Int = 256,
     private val onLongSilence: () -> Unit,
 ) : AudioProcessor {
+
+    @Volatile internal var meter: MixMeter? = null
 
     private var sampleRate = 0
     private var channelCount = 0
@@ -62,6 +65,22 @@ class SilenceDetectorAudioProcessor(
         if (!inputBuffer.hasRemaining()) {
             outputBuffer = EMPTY_BUFFER
             return
+        }
+
+        meter?.let { active ->
+            if (channelCount > 0 && sampleRate > 0) {
+                inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                var index = inputBuffer.position()
+                val stride = channelCount * 2
+                while (index + stride <= inputBuffer.limit()) {
+                    var peak = 0
+                    for (channel in 0 until channelCount) {
+                        peak = maxOf(peak, abs(inputBuffer.getShort(index + channel * 2).toInt()))
+                    }
+                    active.sample(peak, sampleRate)
+                    index += stride
+                }
+            }
         }
 
         // Analyze the incoming PCM for silence without mutating the buffer position.

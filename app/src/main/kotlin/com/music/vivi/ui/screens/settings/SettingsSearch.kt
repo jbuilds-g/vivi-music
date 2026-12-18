@@ -127,6 +127,7 @@ internal val settingsSearchItems: List<SettingSearchItem> = listOf(
     SettingSearchItem(R.string.crossfade_duration, R.string.player_and_audio, "settings/player", R.drawable.earbud_case),
     SettingSearchItem(R.string.crossfade_curve, R.string.player_and_audio, "settings/player", R.drawable.earbud_case),
     SettingSearchItem(R.string.crossfade_gapless, R.string.player_and_audio, "settings/player", R.drawable.earbud_case),
+    SettingSearchItem(R.string.smart_crossfade, R.string.player_and_audio, "settings/player", R.drawable.fast_forward),
     SettingSearchItem(R.string.crossfade_manual_skip, R.string.player_and_audio, "settings/player", R.drawable.earbud_case),
     SettingSearchItem(R.string.history_duration, R.string.player_and_audio, "settings/player", R.drawable.earbud_case),
     SettingSearchItem(R.string.skip_silence, R.string.player_and_audio, "settings/player", R.drawable.earbud_case),

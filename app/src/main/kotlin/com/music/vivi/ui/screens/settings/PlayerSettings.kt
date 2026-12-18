@@ -59,6 +59,7 @@ import com.music.vivi.constants.MotionartworkSource
 import com.music.vivi.constants.CrossfadeDurationKey
 import com.music.vivi.constants.CrossfadeEnabledKey
 import com.music.vivi.constants.CrossfadeGaplessKey
+import com.music.vivi.constants.SmartCrossfadeKey
 import com.music.vivi.constants.CrossfadeManualSkipKey
 import com.music.vivi.constants.AutoLoadMoreKey
 import com.music.vivi.constants.AutoSkipNextOnErrorKey
@@ -113,6 +114,7 @@ fun PlayerSettings(
         CrossfadeCurveKey,
         defaultValue = CrossfadeCurve.EASE_OUT_QUAD
     )
+    val (smart, setSmart) = rememberPreference(SmartCrossfadeKey, defaultValue = false)
     val (crossfadeGapless, onCrossfadeGaplessChange) = rememberPreference(
         CrossfadeGaplessKey,
         defaultValue = true
@@ -522,6 +524,14 @@ fun PlayerSettings(
                             )
                         },
                         onClick = { onCrossfadeGaplessChange(!crossfadeGapless) }
+                    ))
+                    add(Material3SettingsItem(
+                        icon = painterResource(R.drawable.fast_forward),
+                        title = { Text(stringResource(R.string.smart_crossfade)) },
+                        searchKey = R.string.smart_crossfade,
+                        description = { Text(stringResource(R.string.smart_crossfade_desc)) },
+                        trailingContent = { Switch(checked = smart, onCheckedChange = setSmart) },
+                        onClick = { setSmart(!smart) }
                     ))
                     add(Material3SettingsItem(
                         icon = painterResource(R.drawable.fast_forward),
