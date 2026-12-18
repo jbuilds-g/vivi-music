@@ -132,6 +132,7 @@ fun UpdateScreen(navController: NavHostController) {
     var downloadProgress by remember { mutableStateOf(0f) }
     var isDownloadComplete by remember { mutableStateOf(false) }
     var downloadedFile by remember { mutableStateOf<File?>(null) }
+    var backupFailed by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val currentVersion = BuildConfig.VERSION_NAME
@@ -164,6 +165,7 @@ fun UpdateScreen(navController: NavHostController) {
     val downloadUrl = (status as? ViviUpdateStatus.Available)?.build?.downloadUrl
     DisposableEffect(downloadUrl) {
         isDownloading = false
+        backupFailed = false
         isDownloadComplete = false
         downloadedFile = null
         downloadProgress = 0f
@@ -175,6 +177,7 @@ fun UpdateScreen(navController: NavHostController) {
             downloadProgress = workInfo.progress.getFloat("progress", 0f)
             isDownloadComplete = workInfo.state == WorkInfo.State.SUCCEEDED
             downloadedFile = workInfo.outputData.getString("file_path")?.let(::File)
+            backupFailed = workInfo.outputData.getBoolean("backup_failed", false)
             if (workInfo.state == WorkInfo.State.FAILED) {
                 scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.download_failed))
@@ -297,6 +300,9 @@ fun UpdateScreen(navController: NavHostController) {
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                if (isDownloadComplete && backupFailed) {
+                                    Text(stringResource(R.string.vivi_backup_before_update_failed))
+                                }
                                 if (!isDownloading || isDownloadComplete) {
                                     Button(
                                         onClick = {

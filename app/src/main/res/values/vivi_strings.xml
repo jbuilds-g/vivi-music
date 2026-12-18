@@ -1380,4 +1380,9 @@
     <string name="update_channel_beta_info">Stable releases are tested for everyday use. Beta releases give early access to new features, though they may contain bugs or unfinished changes.</string>
     <string name="update_preferences_manual">Manual</string>
     <string name="update_preferences_automatic">Automatic</string>
+    <string name="vivi_playlist_create_uncertain">Could not confirm playlist creation. Check your online playlists before trying again.</string>
+    <string name="vivi_backup_restored">Library restored</string>
+    <string name="vivi_backup_settings_failed">Library restored, but settings could not be applied</string>
+    <string name="vivi_spotify_import_incomplete">Matched %1$d of %2$d tracks. Your existing playlist has been kept.</string>
+    <string name="vivi_backup_before_update_failed">The APK is ready, but the automatic library backup failed.</string>
 </resources>

@@ -63,7 +63,17 @@ fun CreatePlaylistDialog(
         onDone = { playlistName ->
             coroutineScope.launch(Dispatchers.IO) {
                 val browseId = if (syncedPlaylist && isSignedIn) {
-                    YouTube.createPlaylist(playlistName)
+                    try {
+                        YouTube.createPlaylist(playlistName)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        com.music.vivi.utils.reportException(e)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, R.string.vivi_playlist_create_uncertain, Toast.LENGTH_LONG).show()
+                        }
+                        return@launch
+                    }
                 } else if (syncedPlaylist) {
                     Logger.getLogger("CreatePlaylistDialog").warning("Not signed in")
                     return@launch

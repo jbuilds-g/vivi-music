@@ -169,8 +169,8 @@ class InnerTube {
                 // Enable HTTP/2 for better performance
                 protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
                 
-                // Retry on connection failure
-                retryOnConnectionFailure(true)
+                // The request layer decides which operations can be safely retried.
+                retryOnConnectionFailure(false)
                 
                 // Cache configuration for better performance
                 cache(
@@ -621,7 +621,7 @@ class InnerTube {
         client: YouTubeClient,
         playlistId: String,
         videoId: String,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 1) {
         httpClient.post("browse/edit_playlist") {
             ytClient(client, setLogin = true)
             setBody(
@@ -704,7 +704,7 @@ class InnerTube {
     suspend fun createPlaylist(
         client: YouTubeClient,
         title: String,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 1) {
         httpClient.post("playlist/create") {
             ytClient(client, true)
             setBody(
@@ -829,7 +829,7 @@ class InnerTube {
         client: YouTubeClient = YouTubeClient.WEB_REMIX,
         commentText: String,
         createCommentParams: String,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 1) {
         httpClient.post("comment/create_comment") {
             ytClient(client, setLogin = true)
             setBody(
@@ -846,7 +846,7 @@ class InnerTube {
         client: YouTubeClient = YouTubeClient.WEB_REMIX,
         commentText: String,
         createReplyParams: String,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 1) {
         httpClient.post("comment/create_comment_reply") {
             ytClient(client, setLogin = true)
             setBody(

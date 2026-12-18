@@ -124,10 +124,11 @@ android {
 
 buildTypes {
     release {
-        signingConfig = if (file("keystore/release.keystore").exists())
-            signingConfigs.getByName("release")
-        else
-            signingConfigs.getByName("debug")
+        signingConfig = when {
+            providers.gradleProperty("forkUnsignedRelease").orNull == "true" -> null
+            file("keystore/release.keystore").exists() -> signingConfigs.getByName("release")
+            else -> signingConfigs.getByName("debug")
+        }
         isMinifyEnabled = true
         isShrinkResources = true
         isCrunchPngs = true

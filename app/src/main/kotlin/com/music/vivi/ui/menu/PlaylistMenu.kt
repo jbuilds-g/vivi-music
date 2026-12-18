@@ -638,54 +638,51 @@ fun PlaylistMenu(
                                     isSyncComplete = false
                                     coroutineScope.launch(Dispatchers.IO) {
                                         try {
-                                            var browseId: String? = null
-                                            var attempt = 0
-                                            val maxAttempts = 3
-                                            while (attempt < maxAttempts) {
-                                                try {
-                                                    browseId = YouTube.createPlaylist(playlist.playlist.name)
-                                                    if (browseId != null) break
-                                                } catch (e: Exception) {
-                                                    attempt++
-                                                    if (attempt >= maxAttempts) throw e
-                                                    kotlinx.coroutines.delay(1000)
+                                            val browseId = try {
+                                                YouTube.createPlaylist(playlist.playlist.name)
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(context, R.string.vivi_playlist_create_uncertain, Toast.LENGTH_LONG).show()
+                                                    isSyncing = false
                                                 }
+                                                return@launch
                                             }
-                                            if (browseId != null) {
-                                                database.query {
-                                                    update(playlist.playlist.copy(browseId = browseId))
+                                            database.query {
+                                                update(playlist.playlist.copy(browseId = browseId))
+                                            }
+                                            var successCount = 0
+                                            songs.forEachIndexed { index, song ->
+                                                val result = YouTube.addToPlaylist(browseId, song.id)
+                                                if (result.isSuccess) {
+                                                    successCount++
+                                                } else {
+                                                    result.exceptionOrNull()?.printStackTrace()
                                                 }
-                                                var successCount = 0
-                                                songs.forEachIndexed { index, song ->
-                                                    val result = YouTube.addToPlaylist(browseId, song.id)
-                                                    if (result.isSuccess) {
-                                                        successCount++
-                                                    } else {
-                                                        result.exceptionOrNull()?.printStackTrace()
-                                                    }
-                                                    withContext(Dispatchers.Main) {
-                                                        syncedCount = index + 1
-                                                    }
-                                                    kotlinx.coroutines.delay(200)
+                                                withContext(Dispatchers.Main) {
+                                                    syncedCount = index + 1
                                                 }
-                                                kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                                    if (successCount == songs.size) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            context.getString(R.string.sync_completed_success, songs.size),
-                                                            Toast.LENGTH_SHORT
-                                                        ).show()
-                                                    } else {
-                                                        Toast.makeText(
-                                                            context,
-                                                            context.getString(R.string.sync_completed_partial, successCount, songs.size),
-                                                            Toast.LENGTH_LONG
-                                                        ).show()
-                                                    }
-                                                    isSyncComplete = true
+                                                kotlinx.coroutines.delay(200)
+                                            }
+                                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                                if (successCount == songs.size) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.sync_completed_success, songs.size),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                } else {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.sync_completed_partial, successCount, songs.size),
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
                                                 }
+                                                isSyncComplete = true
                                             }
                                         } catch (e: Exception) {
+                                            if (e is kotlinx.coroutines.CancellationException) throw e
                                             kotlinx.coroutines.withContext(Dispatchers.Main) {
                                                 Toast.makeText(context, e.message ?: "Failed to sync", Toast.LENGTH_SHORT).show()
                                                 isSyncing = false

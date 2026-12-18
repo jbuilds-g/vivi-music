@@ -6,33 +6,24 @@
 package com.music.vivi.viewmodels
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
-import com.music.vivi.MainActivity
+import androidx.lifecycle.viewModelScope
 import com.music.vivi.R
-import com.music.vivi.db.InternalDatabase
 import com.music.vivi.db.MusicDatabase
 import com.music.vivi.db.entities.ArtistEntity
 import com.music.vivi.db.entities.Song
 import com.music.vivi.db.entities.SongEntity
-import com.music.vivi.extensions.div
-import com.music.vivi.extensions.tryOrNull
-import com.music.vivi.extensions.zipInputStream
-import com.music.vivi.extensions.zipOutputStream
-import com.music.vivi.playback.MusicService
-import com.music.vivi.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
+import com.music.vivi.utils.LibraryBackup
 import com.music.vivi.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.util.zip.ZipEntry
 import javax.inject.Inject
-import kotlin.system.exitProcess
 
 data class CsvImportState(
     val previewRows: List<List<String>> = emptyList(),
@@ -51,112 +42,43 @@ data class ConvertedSongLog(
 class BackupRestoreViewModel @Inject constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
-    fun backup(context: Context, uri: Uri) {
-        runCatching {
-            context.applicationContext.contentResolver.openOutputStream(uri)?.use {
-                it.buffered().zipOutputStream().use { outputStream ->
-                    (context.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
-                        .use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
-                            inputStream.copyTo(outputStream)
-                        }
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
-                    }
-                    FileInputStream(database.openHelper.writableDatabase.path).use { inputStream ->
-                        outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
-                        inputStream.copyTo(outputStream)
-                    }
+    fun backup(context: Context, uri: Uri) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) {
+                requireNotNull(context.contentResolver.openOutputStream(uri)).use {
+                    LibraryBackup.write(context, database, it)
                 }
             }
-        }.onSuccess {
             Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            reportException(it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportException(e)
             Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
         }
     }
 
-    fun restore(context: Context, uri: Uri) {
-        val inputStream = try {
-            context.contentResolver.openInputStream(uri)
-        } catch (e: Exception) {
-            null
-        }
-        if (inputStream == null) {
-            Timber.tag("RESTORE").e("Could not open input stream for uri: $uri")
-            Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        restoreFromInputStream(context, inputStream)
-    }
+    fun restore(context: Context, uri: Uri) =
+        restoreFromInputStream(context) { context.contentResolver.openInputStream(uri) }
 
-    fun restoreFromFile(context: Context, file: java.io.File) {
-        val inputStream = try {
-            java.io.FileInputStream(file)
-        } catch (e: Exception) {
-            null
-        }
-        if (inputStream == null) {
-            Timber.tag("RESTORE").e("Could not open input stream for file: ${file.absolutePath}")
-            Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        restoreFromInputStream(context, inputStream)
-    }
+    fun restoreFromFile(context: Context, file: java.io.File) =
+        restoreFromInputStream(context) { file.inputStream() }
 
-    private fun restoreFromInputStream(context: Context, raw: java.io.InputStream) {
-        runCatching {
-            raw.use {
-                it.zipInputStream().use { inputStream ->
-                    var entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
-                    var foundAny = false
-                    while (entry != null) {
-                        Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
-                        when (entry.name) {
-                            SETTINGS_FILENAME -> {
-                                Timber.tag("RESTORE").i("Restoring settings to datastore")
-                                foundAny = true
-                                (context.filesDir / "datastore" / SETTINGS_FILENAME).outputStream()
-                                    .use { outputStream ->
-                                        inputStream.copyTo(outputStream)
-                                    }
-                            }
-                            InternalDatabase.DB_NAME -> {
-                                Timber.tag("RESTORE").i("Restoring DB (entry = ${entry.name})")
-                                foundAny = true
-                                // capture path before closing DB to avoid reopening race
-                                val dbPath = database.openHelper.writableDatabase.path
-                                runBlocking(Dispatchers.IO) { database.checkpoint() }
-                                database.close()
-                                Timber.tag("RESTORE").i("Overwriting DB at path: $dbPath")
-                                FileOutputStream(dbPath).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
-                                }
-                                Timber.tag("RESTORE").i("DB overwrite complete")
-                            }
-                            else -> {
-                                Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
-                            }
-                        }
-                        entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
-                    }
-                    if (!foundAny) {
-                        Timber.tag("RESTORE").w("No expected entries found in archive")
-                    }
+    private fun restoreFromInputStream(context: Context, open: () -> java.io.InputStream?) =
+        viewModelScope.launch {
+            try {
+                val settingsApplied = withContext(Dispatchers.IO) {
+                    requireNotNull(open()).use { LibraryBackup.restore(context, database, it) }
                 }
+                val message = if (settingsApplied) R.string.vivi_backup_restored else R.string.vivi_backup_settings_failed
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportException(e)
+                Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
             }
-
-            context.stopService(Intent(context, MusicService::class.java))
-            context.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-            context.startActivity(Intent(context, MainActivity::class.java))
-            exitProcess(0)
-        }.onFailure {
-            reportException(it)
-            Timber.tag("RESTORE").e(it, "Restore failed")
-            Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
         }
-    }
 
     fun previewCsvFile(context: Context, uri: Uri): CsvImportState {
         val previewRows = mutableListOf<List<String>>()
@@ -329,7 +251,4 @@ class BackupRestoreViewModel @Inject constructor(
         return songs
     }
 
-    companion object {
-        const val SETTINGS_FILENAME = "settings.preferences_pb"
-    }
 }

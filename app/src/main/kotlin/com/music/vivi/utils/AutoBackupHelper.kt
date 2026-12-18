@@ -13,22 +13,27 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.music.vivi.BuildConfig
-import com.music.vivi.db.InternalDatabase
-import com.music.vivi.viewmodels.BackupRestoreViewModel
-import com.music.vivi.extensions.div
-import com.music.vivi.extensions.zipOutputStream
+import com.music.vivi.db.MusicDatabase
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipEntry
 
 object AutoBackupHelper {
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface DatabaseEntryPoint {
+        fun database(): MusicDatabase
+    }
+
     private const val WEEKLY_WORK_NAME = "weekly_auto_backup"
 
     fun getBackupDir(context: Context): File {
@@ -46,8 +51,9 @@ object AutoBackupHelper {
         return dir
     }
 
-    fun performBackup(context: Context, backupType: String): Boolean {
-        val database = InternalDatabase.newInstance(context)
+    suspend fun performBackup(context: Context, backupType: String): Boolean = withContext(Dispatchers.IO) {
+        val database = EntryPointAccessors.fromApplication(context, DatabaseEntryPoint::class.java).database()
+        var temporaryFile: File? = null
         try {
             val formatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
             val timestamp = LocalDateTime.now().format(formatter)
@@ -59,33 +65,10 @@ object AutoBackupHelper {
             }
             
             // Create a temporary file in cacheDir
-            val tempFile = File(context.cacheDir, fileName)
+            val tempFile = File.createTempFile("vivi-backup-", ".zip", context.cacheDir)
+            temporaryFile = tempFile
             
-            FileOutputStream(tempFile).use { fos ->
-                fos.buffered().zipOutputStream().use { outputStream ->
-                    // 1. Settings Backup
-                    val settingsFile = context.filesDir / "datastore" / BackupRestoreViewModel.SETTINGS_FILENAME
-                    if (settingsFile.exists()) {
-                        settingsFile.inputStream().buffered().use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(BackupRestoreViewModel.SETTINGS_FILENAME))
-                            inputStream.copyTo(outputStream)
-                        }
-                    }
-
-                    // 2. Room Database Backup
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
-                    }
-
-                    val dbPath = context.getDatabasePath(InternalDatabase.DB_NAME)
-                    if (dbPath.exists()) {
-                        FileInputStream(dbPath).use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
-                            inputStream.copyTo(outputStream)
-                        }
-                    }
-                }
-            }
+            tempFile.outputStream().use { LibraryBackup.write(context, database, it) }
 
             // Save the temp file to the final destination (public Download/vivimusic)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
@@ -94,15 +77,18 @@ object AutoBackupHelper {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
                     put(MediaStore.Downloads.RELATIVE_PATH, "Download/vivimusic")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
                 if (uri != null) {
                     try {
-                        resolver.openOutputStream(uri)?.use { outputStream ->
+                        requireNotNull(resolver.openOutputStream(uri)).use { outputStream ->
                             tempFile.inputStream().use { inputStream ->
                                 inputStream.copyTo(outputStream)
                             }
                         }
+                        val published = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                        check(resolver.update(uri, published, null, null) == 1) { "Could not publish backup" }
                     } catch (e: Exception) {
                         resolver.delete(uri, null, null)
                         throw e
@@ -122,20 +108,19 @@ object AutoBackupHelper {
                 tempFile.copyTo(targetFile, overwrite = true)
             }
             
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
 
             // Clean up old backups of this type
             cleanUpOldBackups(context, backupType)
             Timber.tag("AutoBackup").d("Automatic backup completed successfully.")
-            return true
+            true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             reportException(e)
             Timber.tag("AutoBackup").e(e, "Automatic backup failed")
-            return false
+            false
         } finally {
-            database.close()
+            temporaryFile?.delete()
         }
     }
 

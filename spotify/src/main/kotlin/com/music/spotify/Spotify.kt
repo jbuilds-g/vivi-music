@@ -339,7 +339,7 @@ object Spotify {
 
         SpotifyPaging(
             items = tracks,
-            total = content.int("totalCount") ?: 0,
+            total = requireNotNull(content.int("totalCount")) { "Missing playlist size" },
             limit = limit,
             offset = offset,
         )
@@ -367,7 +367,7 @@ object Spotify {
 
         SpotifyPaging(
             items = savedTracks,
-            total = tracksData.int("totalCount") ?: 0,
+            total = requireNotNull(tracksData.int("totalCount")) { "Missing library size" },
             limit = limit,
             offset = offset,
         )

@@ -28,6 +28,7 @@ import android.net.ConnectivityManager
 import android.os.Binder
 import android.os.Build
 import android.os.SystemClock
+import android.util.AtomicFile
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.getSystemService
@@ -177,6 +178,7 @@ import com.music.vivi.db.entities.FormatEntity
 import com.music.vivi.db.entities.LyricsEntity
 import com.music.vivi.db.entities.RelatedSongMap
 import com.music.vivi.db.entities.Song
+import com.music.vivi.di.ApplicationScope
 import com.music.vivi.di.DownloadCache
 import com.music.vivi.di.MotionArtworkCache
 import com.music.vivi.di.PlayerCache
@@ -225,6 +227,10 @@ import com.music.vivi.widget.vivimusicWidgetManager
 import com.music.vivi.widget.MusicWidgetReceiver
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -345,7 +351,11 @@ class MusicService :
         }
     }
 
-    private var scope = CoroutineScope(Dispatchers.Main) + Job()
+    @Inject
+    @ApplicationScope
+    lateinit var applicationScope: CoroutineScope
+
+    private val scope = CoroutineScope(Dispatchers.Main) + Job()
 
     private val binder = MusicBinder()
 
@@ -359,6 +369,7 @@ class MusicService :
     val waitingForNetworkConnection = MutableStateFlow(false)
     private val isNetworkConnected = MutableStateFlow(false)
 
+    @Volatile
     private lateinit var audioQuality: com.music.vivi.constants.AudioQuality
     private lateinit var ipVersion: IpVersion
 
@@ -554,7 +565,7 @@ class MusicService :
     }
 
     // URL cache for stream URLs - class-level so it can be invalidated on errors
-    private val songUrlCache = HashMap<String, CachedStream>()
+    private val songUrlCache = java.util.concurrent.ConcurrentHashMap<String, CachedStream>()
     private val contentLengthCache = androidx.collection.LruCache<String, Long>(200)
 
     private val streamOkHttpClient: OkHttpClient by lazy {
@@ -584,7 +595,6 @@ class MusicService :
     }
 
     // Flag to bypass cache when quality changes - forces fresh stream fetch
-    private val bypassCacheForQualityChange = mutableSetOf<String>()
 
     // Enhanced error tracking for strict retry management
     private var currentMediaIdRetryCount = mutableMapOf<String, Int>()
@@ -863,38 +873,32 @@ class MusicService :
 
                     Timber.tag("MusicService").i("QUALITY CHANGED: $oldQuality -> $newQuality")
 
-                    // Reload current song with new quality
-                    val mediaId = player.currentMediaItem?.mediaId ?: return@collect
-                    val currentPosition = player.currentPosition
-                    val wasPlaying = player.isPlaying
-                    val currentIndex = player.currentMediaItemIndex
+                    val current = player
+                    val item = current.currentMediaItem ?: return@collect
+                    val mediaId = item.mediaId
+                    val index = current.currentMediaItemIndex
+                    // A prepared transition keeps its existing format until the handoff.
+                    if (isCrossfading || secondaryPlayer != null) return@collect
 
-                    Timber.tag("MusicService").i("RELOADING STREAM: $mediaId at position ${currentPosition}ms")
+                    val hasOfflineData = withContext(Dispatchers.IO) {
+                        downloadCache.getCachedSpans(mediaId).isNotEmpty()
+                    }
+                    if (hasOfflineData || player !== current || current.currentMediaItem != item ||
+                        current.currentMediaItemIndex != index || isCrossfading || secondaryPlayer != null
+                    ) return@collect
 
-                    // Clear cached URL to force fresh fetch
-                    songUrlCache.remove(mediaId)
-
-                    // CRITICAL: Clear caches synchronously to prevent format parsing errors
-                    runBlocking(Dispatchers.IO) {
-                        try {
-                            playerCache.removeResource(mediaId)
-                            downloadCache.removeResource(mediaId)
-                            Timber.tag("MusicService").d("Cleared player and download cache for $mediaId")
-                        } catch (e: Exception) {
-                            Timber.tag("MusicService").e(e, "Failed to clear cache for $mediaId")
+                    current.stop()
+                    withContext(Dispatchers.IO) {
+                        runCatching { playerCache.removeResource(mediaId) }.onFailure {
+                            Timber.tag(TAG).e(it, "Unable to clear streaming cache for quality change")
                         }
                     }
-
-                    // Set bypass flag so resolver skips cache checks
-                    bypassCacheForQualityChange.add(mediaId)
-                    Timber.tag("MusicService").d("Set bypass cache flag for $mediaId")
-
-                    // Reload player at same position
-                    player.stop()
-                    player.seekTo(currentIndex, currentPosition)
-                    player.prepare()
-                    if (wasPlaying) {
-                        player.play()
+                    songUrlCache.remove(mediaId)
+                    contentLengthCache.remove(mediaId)
+                    if (player === current && current.currentMediaItem == item &&
+                        current.currentMediaItemIndex == index && current.playbackState == STATE_IDLE
+                    ) {
+                        current.prepare()
                     }
                 }
         }
@@ -1582,9 +1586,15 @@ class MusicService :
     }
 
     private fun clearPersistedQueueFiles() {
-        runCatching { filesDir.resolve(PERSISTENT_QUEUE_FILE).delete() }
-        runCatching { filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete() }
-        runCatching { filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).delete() }
+        val directory = filesDir
+        applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            queueFileLock.withLock {
+                withContext(Dispatchers.IO) {
+                    listOf(PERSISTENT_QUEUE_FILE, PERSISTENT_AUTOMIX_FILE, PERSISTENT_PLAYER_STATE_FILE)
+                        .forEach { AtomicFile(directory.resolve(it)).delete() }
+                }
+            }
+        }
     }
 
     fun hasAudioFocusForPlayback(): Boolean {
@@ -1783,7 +1793,7 @@ class MusicService :
         queue: Queue,
         playWhenReady: Boolean = true,
     ) {
-        if (!scope.isActive) scope = CoroutineScope(Dispatchers.Main) + Job()
+        if (!scope.isActive) return
 
         // Safety Check : Ensuring player is initilized
         if (!playerInitialized.value) {
@@ -3014,6 +3024,7 @@ class MusicService :
         player: Player,
         events: Player.Events,
     ) {
+        if (!scope.isActive) return
         if (events.containsAny(
                 Player.EVENT_REPEAT_MODE_CHANGED,
                 Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
@@ -3850,34 +3861,27 @@ class MusicService :
         return ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
 
-            // Check if we need to bypass cache for quality change
-            val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
+            val contentLength = contentLengthCache[mediaId] ?: runBlocking(Dispatchers.IO) {
+                database.song(mediaId).first()?.format?.contentLength?.also { len ->
+                    if (len > 0L) contentLengthCache.put(mediaId, len)
+                }
+            }
+            val requiredLength = when {
+                dataSpec.length >= 0 -> dataSpec.length
+                contentLength != null -> (contentLength - dataSpec.position).coerceAtLeast(1)
+                else -> CHUNK_LENGTH
+            }
 
-            if (!shouldBypassCache) {
-                val contentLength = contentLengthCache[mediaId] ?: runBlocking(Dispatchers.IO) {
-                    database.song(mediaId).first()?.format?.contentLength?.also { len ->
-                        if (len > 0L) contentLengthCache.put(mediaId, len)
-                    }
-                }
-                val requiredLength = when {
-                    dataSpec.length >= 0 -> dataSpec.length
-                    contentLength != null -> (contentLength - dataSpec.position).coerceAtLeast(1)
-                    else -> CHUNK_LENGTH
-                }
+            if (downloadCache.isCached(mediaId, dataSpec.position, requiredLength) ||
+                playerCache.isCached(mediaId, dataSpec.position, CHUNK_LENGTH)
+            ) {
+                scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                return@Factory dataSpec
+            }
 
-                if (downloadCache.isCached(mediaId, dataSpec.position, requiredLength) ||
-                    playerCache.isCached(mediaId, dataSpec.position, CHUNK_LENGTH)
-                ) {
-                    scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                    return@Factory dataSpec
-                }
-
-                songUrlCache[mediaId]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let { cached ->
-                    scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                    return@Factory dataSpec.withResolvedStream(cached)
-                }
-            } else {
-                Timber.tag("MusicService").i("BYPASSING CACHE for $mediaId due to quality change")
+            songUrlCache[mediaId]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let { cached ->
+                scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                return@Factory dataSpec.withResolvedStream(cached)
             }
 
             Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
@@ -3955,11 +3959,6 @@ class MusicService :
                     }
                 }
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId, nonNullPlayback) }
-
-                // Clear bypass flag now that we've fetched fresh stream
-                if (bypassCacheForQualityChange.remove(mediaId)) {
-                    Timber.tag("MusicService").d("Cleared bypass cache flag for $mediaId after fresh fetch")
-                }
 
                 Timber.tag("MusicService").i("STREAM RESOLVED: $mediaId | client=${nonNullPlayback.streamClient} | itag=${nonNullPlayback.format.itag} | bitrate=${nonNullPlayback.format.bitrate} | bounded=${nonNullPlayback.requireBoundedRange}")
 
@@ -4091,7 +4090,7 @@ class MusicService :
         }
 
         if (playbackStats.totalPlayTimeMs >= historyDurationMs) {
-            CoroutineScope(Dispatchers.IO).launch {
+            applicationScope.launch(Dispatchers.IO) {
                 // Must fetch a FRESH playback tracking object. Cached `playbackUrl`s from the database
                 // have expired security nonces/signatures and will result in YouTube silently ignoring the
                 // history registration despite returning an HTTP 200/204 response.
@@ -4164,41 +4163,30 @@ class MusicService :
                 playbackState = player.playbackState
             )
 
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    filesDir.resolve(PERSISTENT_QUEUE_FILE).outputStream().use { fos ->
-                        ObjectOutputStream(fos).use { oos ->
-                            oos.writeObject(persistQueue)
+            val files = listOf(
+                filesDir.resolve(PERSISTENT_QUEUE_FILE) to persistQueue,
+                filesDir.resolve(PERSISTENT_AUTOMIX_FILE) to persistAutomix,
+                filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE) to persistPlayerState,
+            )
+            applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                queueFileLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        files.forEach { (file, value) ->
+                            val atomicFile = AtomicFile(file)
+                            runCatching {
+                                val output = atomicFile.startWrite()
+                                try {
+                                    val objects = ObjectOutputStream(output)
+                                    objects.writeObject(value)
+                                    objects.flush()
+                                    atomicFile.finishWrite(output)
+                                } catch (error: Exception) {
+                                    atomicFile.failWrite(output)
+                                    throw error
+                                }
+                            }.onFailure { reportException(it) }
                         }
                     }
-                    Timber.tag(TAG).d("Queue saved successfully")
-                }.onFailure {
-                    Timber.tag(TAG).e(it, "Failed to save queue")
-                    reportException(it)
-                }
-
-                runCatching {
-                    filesDir.resolve(PERSISTENT_AUTOMIX_FILE).outputStream().use { fos ->
-                        ObjectOutputStream(fos).use { oos ->
-                            oos.writeObject(persistAutomix)
-                        }
-                    }
-                    Timber.tag(TAG).d("Automix saved successfully")
-                }.onFailure {
-                    Timber.tag(TAG).e(it, "Failed to save automix")
-                    reportException(it)
-                }
-
-                runCatching {
-                    filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).outputStream().use { fos ->
-                        ObjectOutputStream(fos).use { oos ->
-                            oos.writeObject(persistPlayerState)
-                        }
-                    }
-                    Timber.tag(TAG).d("Player state saved successfully")
-                }.onFailure {
-                    Timber.tag(TAG).e(it, "Failed to save player state")
-                    reportException(it)
                 }
             }
         } catch (e: Exception) {
@@ -4209,6 +4197,10 @@ class MusicService :
 
     override fun onDestroy() {
         isRunning = false
+        if (::player.isInitialized && dataStore.get(PersistentQueueKey, true)) {
+            saveQueueToDisk()
+        }
+        scope.cancel()
 
         try {
             unregisterReceiver(screenStateReceiver)
@@ -4217,9 +4209,6 @@ class MusicService :
         }
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         castConnectionHandler?.release()
-        if (dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
-        }
         if (discordRpc?.isRpcRunning() == true) {
             discordRpc?.closeRPC()
         }
@@ -4229,7 +4218,7 @@ class MusicService :
         releaseLoudnessEnhancer()
         releaseSecondaryLoudnessEnhancer()
         releaseFadingLoudnessEnhancer()
-        mediaSession.release()
+        if (::mediaSession.isInitialized) mediaSession.release()
         // If the service goes away mid-crossfade, the outgoing (and any not-yet-swapped
         // incoming) player is not `player`, so it would keep playing as an orphan and the
         // fade coroutine would wait forever on the released primary. Tear all of it down.
@@ -4242,11 +4231,10 @@ class MusicService :
         fadingPlayer?.let {
             try {
                 it.stop()
-                it.release()
+                releaseExoPlayer(it)
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "Error releasing fading player")
             }
-            playerSilenceProcessors.remove(it)
         }
         fadingPlayer = null
         secondaryPlayer?.let {
@@ -4267,9 +4255,11 @@ class MusicService :
         crossfadeOutgoingItem.value = null
         crossfadeIncomingItem.value = null
         crossfadeProgressFlow.value = 0f
-        player.removeListener(this)
-        player.removeListener(sleepTimer)
-        releaseExoPlayer(player)
+        if (::player.isInitialized) {
+            player.removeListener(this)
+            player.removeListener(sleepTimer)
+            releaseExoPlayer(player)
+        }
         discordUpdateJob?.cancel()
         super.onDestroy()
     }
@@ -5151,6 +5141,7 @@ class MusicService :
     }
 
     companion object {
+        private val queueFileLock = Mutex()
         const val ROOT = "root"
         const val SONG = "song"
         const val ARTIST = "artist"

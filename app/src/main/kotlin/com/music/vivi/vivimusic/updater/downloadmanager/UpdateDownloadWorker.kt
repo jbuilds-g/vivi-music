@@ -73,17 +73,18 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
                 }
             }
             verifyApk(apk, versionCode)
-            try {
+            val backupFailed = try {
                 val enabled = context.dataStore[AutoBackupEnabledKey] ?: true
                 val beforeUpdate = context.dataStore[AutoBackupBeforeUpdateKey] ?: true
-                if (enabled && beforeUpdate) AutoBackupHelper.performBackup(context, "before_update")
+                enabled && beforeUpdate && !AutoBackupHelper.performBackup(context, "before_update")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Timber.tag("UpdateDownloadWorker").e(e, "Could not back up before update")
+                true
             }
             verified = true
-            Result.success(workDataOf("file_path" to apk.absolutePath))
+            Result.success(workDataOf("file_path" to apk.absolutePath, "backup_failed" to backupFailed))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

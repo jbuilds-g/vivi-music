@@ -16,6 +16,7 @@ import androidx.room.DeleteTable
 import androidx.room.RenameColumn
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import androidx.room.TypeConverters
 import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
@@ -75,15 +76,10 @@ class MusicDatabase(
         }
 
     suspend fun withTransaction(block: suspend MusicDatabase.() -> Unit) =
-        with(delegate) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runInTransaction {
-                    kotlinx.coroutines.runBlocking {
-                        block(this@MusicDatabase)
-                    }
-                }
-            }
-        }
+        delegate.withTransaction { block(this) }
+
+    internal fun <T> runInTransaction(block: () -> T): T =
+        delegate.runInTransaction(java.util.concurrent.Callable { block() })
 
     fun close() = delegate.close()
 }
@@ -158,21 +154,18 @@ abstract class InternalDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "song.db"
 
-        fun newInstance(context: Context): MusicDatabase =
+        internal fun openBackup(context: Context, name: String): MusicDatabase =
             MusicDatabase(
                 delegate =
                 Room
-                    .databaseBuilder(context, InternalDatabase::class.java, DB_NAME)
+                    .databaseBuilder(context, InternalDatabase::class.java, name)
                     .addMigrations(
                         MIGRATION_1_2,
                         MIGRATION_21_24,
                         MIGRATION_22_24,
                         MIGRATION_24_25,
                     )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .setTransactionExecutor(java.util.concurrent.Executors.newFixedThreadPool(4))
-                    .setQueryExecutor(java.util.concurrent.Executors.newFixedThreadPool(4))
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             super.onOpen(db)
