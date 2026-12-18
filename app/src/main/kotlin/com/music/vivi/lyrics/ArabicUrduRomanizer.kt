@@ -348,6 +348,10 @@ object ArabicUrduRomanizer {
         val bare = stripDiacritics(clean)
         val voweled = hasExplicitHarakat(clean)
 
+        // A final tanwin alone leaves the internal vowels unspecified.
+        if (clean.endsWith(FATHATAN) && clean.length == bare.length + 1) {
+            ArabicRomanizationLexicon.EXACT_WORDS[bare]?.takeIf { it.endsWith("an") }?.let { return it }
+        }
         if (!voweled) {
             lookupArabicWithAffixes(bare)?.let { return it }
         }
@@ -637,6 +641,7 @@ object ArabicUrduRomanizer {
                 (prevBare in TU_TRAILING_VERB_PREV && nextBare == null)
             if (isSecondPersonTu) "tu" else "to"
         }
+        "سو" -> if (nextBare == "روپ") "sau" else null
         "دکھ" -> {
             if (nextBare in DIKH_NEXT_WORDS) "dikh" else "dukh"
         }
