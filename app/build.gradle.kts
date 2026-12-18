@@ -49,6 +49,17 @@ android {
         buildConfigField("Boolean", "IS_NIGHTLY", isNightly.toString())
     }
 
+    if (providers.gradleProperty("splitReleaseApks").orNull == "true") {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+                isUniversalApk = true
+            }
+        }
+    }
+
     flavorDimensions += listOf("abi", "variant")
     productFlavors {
         // FOSS variant (default) - F-Droid compatible, no Google Play Services

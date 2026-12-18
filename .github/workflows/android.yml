@@ -1,0 +1,116 @@
+name: Android CI
+
+on:
+  push:
+    branches: [development, main]
+  pull_request:
+    branches: [development, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: ./.github/actions/setup-fftw
+      - name: Run unit tests
+        run: bash gradlew :app:testUniversalFossDebugUnitTest --no-configuration-cache --console=plain
+      - name: Lint pull request
+        if: github.event_name == 'pull_request'
+        run: bash gradlew :app:lintUniversalFossDebug --no-configuration-cache --console=plain
+
+  build:
+    needs: test
+    if: github.event_name != 'pull_request' && github.repository == 'jbuilds-g/vivi-music'
+    name: Build ${{ matrix.flavor }} ${{ github.event_name == 'push' && 'release' || 'debug' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [Foss, Gms]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: ./.github/actions/setup-fftw
+      - name: Build debug APK on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash gradlew :app:assembleUniversal${{ matrix.flavor }}Debug --no-configuration-cache --console=plain
+          mkdir artifacts
+          cp app/build/outputs/apk/universal${{ matrix.flavor }}/debug/*.apk artifacts/Vivi-${{ matrix.flavor }}-universal-debug.apk
+      - name: Build and verify optimized release APKs
+        if: github.event_name == 'push'
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE:?Missing KEYSTORE}" "${STORE_PASSWORD:?Missing KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?Missing KEY_ALIAS}" "${KEY_PASSWORD:?Missing KEY_PASSWORD}"
+          key=app/keystore/release.keystore
+          mkdir -p app/keystore
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE" | tr -d '[:space:]' | base64 --decode > "$key")
+          unset KEYSTORE
+          expected=$(keytool -exportcert -keystore "$key" -storepass:env STORE_PASSWORD \
+            -alias "$KEY_ALIAS" | sha256sum | cut -d' ' -f1)
+          bash gradlew :app:assembleUniversal${{ matrix.flavor }}Release -PsplitReleaseApks=true \
+            --no-configuration-cache --console=plain --max-workers=4 -x lint
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          dir=app/build/outputs/apk/universal${{ matrix.flavor }}/release
+          mkdir artifacts
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            file=$(jq -er --arg abi "$abi" '.elements[] | select((.filters[0].value // "universal") == $abi) | .outputFile' "$dir/output-metadata.json")
+            apk="$dir/$file"
+            "$analyzer" manifest application-id "$apk" | grep -Fx com.vivi.vivimusic
+            "$analyzer" manifest debuggable "$apk" | grep -Fx false
+            actual=$("$signer" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+            [[ "$actual" == "$expected" ]] || { echo "Unexpected signer for $abi"; exit 1; }
+            echo "Verified $abi release with certificate SHA-256 $actual"
+            cp "$apk" "artifacts/Vivi-${{ matrix.flavor }}-$abi-release.apk"
+          done
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: Vivi-${{ matrix.flavor }}-arm64-v8a
+          path: artifacts/Vivi-${{ matrix.flavor }}-arm64-v8a-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: Vivi-${{ matrix.flavor }}-armeabi-v7a
+          path: artifacts/Vivi-${{ matrix.flavor }}-armeabi-v7a-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: Vivi-${{ matrix.flavor }}-x86_64
+          path: artifacts/Vivi-${{ matrix.flavor }}-x86_64-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vivi-${{ matrix.flavor }}-universal-${{ github.event_name == 'push' && 'release' || 'debug' }}
+          path: artifacts/Vivi-${{ matrix.flavor }}-universal-*.apk
+          if-no-files-found: error
