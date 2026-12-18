@@ -1,0 +1,120 @@
+name: Crossfade signed APKs
+
+on:
+  push:
+    branches: [feature/crossfade-v2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'jbuilds-g/vivi-music' && github.ref == 'refs/heads/feature/crossfade-v2'
+    name: Build universal ${{ matrix.flavor }} release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [Foss, Gms]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - uses: ./.github/actions/setup-fftw
+      - name: Assemble optimized APK without the release key
+        run: |
+          # The project's release build uses a temporary debug key until final signing.
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          bash gradlew :app:assembleUniversal${{ matrix.flavor }}Release \
+            --no-configuration-cache --console=plain --warning-mode summary -x lint --max-workers=4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signing-input-${{ matrix.flavor }}
+          path: app/build/outputs/apk/universal${{ matrix.flavor }}/release/*.apk
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+
+  sign:
+    name: Sign and verify both APKs
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # No checkout or Gradle on the runner that handles the private key.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signing-input-*
+          path: inputs
+      - name: Verify release manifests
+        run: |
+          set -euo pipefail
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          for flavor in Foss Gms; do
+            files=(inputs/signing-input-"$flavor"/*.apk)
+            [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+            apk="$RUNNER_TEMP/$flavor.apk"
+            mv "${files[0]}" "$apk"
+            "$analyzer" manifest application-id "$apk" | grep -Fx com.vivi.vivimusic
+            "$analyzer" manifest debuggable "$apk" | grep -Fx false
+          done
+      - name: Sign with the configured keystore and verify the certificate
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE:?Missing KEYSTORE}" "${KEYSTORE_PASSWORD:?Missing KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?Missing KEY_ALIAS}" "${KEY_PASSWORD:?Missing KEY_PASSWORD}"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          key=$(mktemp "$RUNNER_TEMP/signing.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | tr -d '[:space:]' | base64 --decode > "$key"
+          unset KEYSTORE
+          expected=$(keytool -exportcert -keystore "$key" -storepass:env KEYSTORE_PASSWORD \
+            -alias "$KEY_ALIAS" | sha256sum | cut -d' ' -f1)
+          mkdir signed
+          for flavor in Foss Gms; do
+            apk="signed/vivi-universal-${flavor,,}-release.apk"
+            "$signer" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "$apk" "$RUNNER_TEMP/$flavor.apk"
+            certs=$("$signer" verify --print-certs "$apk")
+            actual=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' <<< "$certs")
+            [[ "$actual" == "$expected" ]] || { echo "Unexpected signer for $flavor"; exit 1; }
+            echo "Verified $flavor release with certificate SHA-256 $actual"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vivi-universal-foss-release
+          path: signed/vivi-universal-foss-release.apk
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vivi-universal-gms-release
+          path: signed/vivi-universal-gms-release.apk
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+          compression-level: 0
