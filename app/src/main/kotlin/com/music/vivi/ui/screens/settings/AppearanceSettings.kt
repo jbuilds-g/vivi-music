@@ -146,7 +146,7 @@ fun AppearanceSettings(
 
     val (selectedFontValue) = rememberPreference(
         SelectedFontKey,
-        defaultValue = AppFont.POPPINS.value
+        defaultValue = AppFont.GOOGLE_SANS_FLEX.value
     )
     val (enableDynamicIcon, onEnableDynamicIconChange) = rememberPreference(
         EnableDynamicIconKey,
@@ -927,6 +927,7 @@ fun AppearanceSettings(
                         searchKey = R.string.app_font,
                         description = {
                             val fontLabel = when (AppFont.fromValue(selectedFontValue)) {
+                                AppFont.GOOGLE_SANS_FLEX -> stringResource(R.string.font_google_sans_flex)
                                 AppFont.POPPINS -> stringResource(R.string.font_poppins)
                                 AppFont.SYSTEM -> stringResource(R.string.font_system)
                                 AppFont.OUTFIT -> stringResource(R.string.font_outfit)

@@ -20,16 +20,26 @@ import androidx.compose.ui.unit.sp
 private fun variableResourceFontFamily(
     @FontRes resId: Int,
     weights: List<Int>,
+    roundness: Float? = null,
 ): FontFamily = FontFamily(
     weights.map { weight ->
+        val weightAxis = FontVariation.weight(weight)
         Font(
             resId = resId,
             weight = FontWeight(weight),
-            variationSettings = FontVariation.Settings(
-                FontVariation.weight(weight)
-            ),
+            variationSettings = if (roundness == null) {
+                FontVariation.Settings(weightAxis)
+            } else {
+                FontVariation.Settings(weightAxis, FontVariation.Setting("ROND", roundness))
+            },
         )
     }
+)
+
+val GoogleSansFlexFontFamily = variableResourceFontFamily(
+    resId = com.music.vivi.R.font.google_sans_flex,
+    weights = (100..900 step 100).toList(),
+    roundness = 100f,
 )
 
 // outfit.ttf supports wght 100..900

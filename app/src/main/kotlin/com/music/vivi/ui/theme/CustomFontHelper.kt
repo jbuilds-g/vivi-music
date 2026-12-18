@@ -439,6 +439,7 @@ fun rememberSelectedBrandFont(selectedFontValue: String): FontFamily {
     val extraWeightPaths = rememberCustomFontExtraWeightPaths()
     return remember(selectedFontValue, primaryPath, extraWeightPaths) {
         when (AppFont.fromValue(selectedFontValue)) {
+            AppFont.GOOGLE_SANS_FLEX -> GoogleSansFlexFontFamily
             AppFont.POPPINS -> PoppinsFontFamily
             AppFont.SYSTEM -> FontFamily.Default
             AppFont.OUTFIT -> OutfitFontFamily

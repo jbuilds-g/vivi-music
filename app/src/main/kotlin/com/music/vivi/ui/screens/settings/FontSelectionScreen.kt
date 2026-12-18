@@ -59,6 +59,7 @@ import com.music.vivi.ui.component.ExpressiveSettingGroup
 import com.music.vivi.ui.component.IconButton
 import com.music.vivi.ui.component.Material3SettingsItem
 import com.music.vivi.ui.theme.CustomFontWeightSlot
+import com.music.vivi.ui.theme.GoogleSansFlexFontFamily
 import com.music.vivi.ui.theme.OutfitFontFamily
 import com.music.vivi.ui.theme.PlusJakartaSansFontFamily
 import com.music.vivi.ui.theme.PoppinsFontFamily
@@ -84,7 +85,7 @@ fun FontSelectionScreen(
 ) {
     val (selectedFont, onSelectedFontChange) = rememberPreference(
         SelectedFontKey,
-        defaultValue = AppFont.POPPINS.value
+        defaultValue = AppFont.GOOGLE_SANS_FLEX.value
     )
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -387,6 +388,31 @@ fun FontSelectionScreen(
                     Material3SettingsItem(
                         leadingContent = {
                             AnimatedRadioButton(
+                                selected = selectedFont == AppFont.GOOGLE_SANS_FLEX.value,
+                                onClick = null
+                            )
+                        },
+                        title = {
+                            Text(
+                                text = stringResource(R.string.font_google_sans_flex),
+                                fontFamily = GoogleSansFlexFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        description = {
+                            Text(
+                                text = stringResource(R.string.font_google_sans_flex_desc),
+                                fontFamily = GoogleSansFlexFontFamily
+                            )
+                        },
+                        onClick = { onSelectedFontChange(AppFont.GOOGLE_SANS_FLEX.value) }
+                    )
+                )
+
+                add(
+                    Material3SettingsItem(
+                        leadingContent = {
+                            AnimatedRadioButton(
                                 selected = selectedFont == AppFont.POPPINS.value,
                                 onClick = null
                             )
@@ -516,7 +542,7 @@ fun FontSelectionScreen(
                                         onCustomFontPathChange("")
                                         clearExtraStaticSlots()
                                         if (selectedFont == AppFont.CUSTOM.value) {
-                                            onSelectedFontChange(AppFont.POPPINS.value)
+                                            onSelectedFontChange(AppFont.GOOGLE_SANS_FLEX.value)
                                         }
                                         coroutineScope.launch(Dispatchers.IO) {
                                             deleteFontFileIfExists(primaryToDelete)

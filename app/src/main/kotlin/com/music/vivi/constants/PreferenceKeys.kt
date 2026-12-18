@@ -37,6 +37,7 @@ val CustomFontBoldPathKey = stringPreferencesKey("custom_font_bold_path")
 val CustomFontExtraBoldPathKey = stringPreferencesKey("custom_font_extrabold_path")
 
 enum class AppFont(val value: String) {
+    GOOGLE_SANS_FLEX("google_sans_flex"),
     POPPINS("poppins"),
     SYSTEM("system"),
     OUTFIT("outfit"),
@@ -44,7 +45,7 @@ enum class AppFont(val value: String) {
     CUSTOM("custom");
 
     companion object {
-        fun fromValue(value: String): AppFont = entries.find { it.value == value } ?: POPPINS
+        fun fromValue(value: String): AppFont = entries.find { it.value == value } ?: GOOGLE_SANS_FLEX
     }
 }
 
