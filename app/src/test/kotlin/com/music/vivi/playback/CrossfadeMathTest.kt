@@ -1,5 +1,6 @@
 package com.music.vivi.playback
 
+import com.music.vivi.constants.CrossfadeCurve
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -34,6 +35,32 @@ class CrossfadeMathTest {
             progress = next
         }
         assertEquals(1f, progress, 0f)
+    }
+
+    @Test fun fiveSecondFadeKeepsOutgoingGainUntilIncomingAudioAdvances() {
+        for (curve in CrossfadeCurve.entries) {
+            var progress = 0f
+            var gain = 1f
+            for (elapsed in 0L..4900L step 20) {
+                val left = CrossfadeMath.untilHandoff(5000 - elapsed, 1f)
+                // Simulate a ready player whose playback clock takes 200 ms to start.
+                val step = if (elapsed <= 200L) 0L else 20L
+                progress = CrossfadeMath.progress(progress, step, 5000, left)
+                val next = curve.fadeOut(progress)
+                if (elapsed <= 200L) assertEquals(1f, next, 0f)
+                assertTrue(gain - next in 0f..0.03f)
+                gain = next
+            }
+            assertEquals(0f, gain, 0.0001f)
+            assertEquals(1f, curve.fadeIn(progress), 0.0001f)
+        }
+    }
+
+    @Test fun handoffPrecedesQueueAdvanceAtDifferentSpeeds() {
+        assertEquals(4950L, CrossfadeMath.untilHandoff(5000, 0.5f))
+        assertEquals(4900L, CrossfadeMath.untilHandoff(5000, 1f))
+        assertEquals(4800L, CrossfadeMath.untilHandoff(5000, 2f))
+        assertEquals(0L, CrossfadeMath.untilHandoff(80, 2f))
     }
 
     @Test fun stallTimeoutAndBoundaryFallback() {

@@ -21,6 +21,10 @@ internal object CrossfadeMath {
     fun waitMs(remaining: Long, window: Long, speed: Float): Long =
         ((remaining - window) / speed.coerceAtLeast(0.1f)).toLong().coerceIn(16L, 1000L)
 
+    // Leave 100 ms of wall time to retire the muted player before its playlist advances.
+    fun untilHandoff(remaining: Long, speed: Float): Long =
+        (remaining - (100 * speed).toLong()).coerceAtLeast(0L)
+
     fun progress(previous: Float, elapsed: Long, duration: Long, remaining: Long): Float {
         if (remaining <= 0) return 1f
         // Compress the rest of the curve after a stall without jumping to a new gain.
