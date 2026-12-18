@@ -9,28 +9,30 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import com.music.vivi.playback.MusicService
 
 class TurntableWidgetReceiver : AppWidgetProvider() {
 
-    override fun onUpdate(
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        vivimusicWidgetManager.requestHostRefresh()
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        vivimusicWidgetManager.requestHostRefresh()
+    }
+
+    override fun onDisabled(context: Context) {
+        vivimusicWidgetManager.requestHostRefresh()
+    }
+
+    override fun onAppWidgetOptionsChanged(
         context: Context,
         appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
+        appWidgetId: Int,
+        newOptions: Bundle,
     ) {
-        // Only trigger update through MusicService if it's already running
-        // This prevents BackgroundServiceStartNotAllowedException on Android 14+
-        if (MusicService.isRunning) {
-            val intent = Intent(context, MusicService::class.java).apply {
-                action = ACTION_UPDATE_TURNTABLE_WIDGET
-            }
-            try {
-                context.startService(intent)
-            } catch (e: Exception) {
-                // Service might be restricted in background
-            }
-        }
-        // If service is not running, widget shows default layout until user opens app
+        vivimusicWidgetManager.requestHostRefresh()
     }
 
     override fun onReceive(context: Context, intent: Intent) {

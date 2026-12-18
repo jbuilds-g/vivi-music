@@ -27,8 +27,8 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.ConnectivityManager
 import android.os.Binder
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
-import android.util.AtomicFile
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.getSystemService
@@ -191,7 +191,6 @@ import com.music.vivi.extensions.collect
 import com.music.vivi.extensions.collectLatest
 import com.music.vivi.extensions.currentMetadata
 import com.music.vivi.extensions.findNextMediaItemById
-import com.music.vivi.extensions.mediaItems
 import com.music.vivi.extensions.metadata
 import com.music.vivi.extensions.setOffloadEnabled
 import com.music.vivi.extensions.toEnum
@@ -200,7 +199,6 @@ import com.music.vivi.extensions.toPersistQueue
 import com.music.vivi.extensions.toQueue
 import com.music.vivi.lyrics.LyricsHelper
 import com.music.vivi.models.MediaMetadata
-import com.music.vivi.models.PersistPlayerState
 import com.music.vivi.models.PersistQueue
 import com.music.vivi.models.toMediaMetadata
 import com.music.vivi.playback.audio.SilenceDetectorAudioProcessor
@@ -227,14 +225,12 @@ import com.music.vivi.widget.vivimusicWidgetManager
 import com.music.vivi.widget.MusicWidgetReceiver
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -244,6 +240,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -255,8 +252,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
-import java.io.ObjectInputStream
-import java.io.ObjectOutputStream
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -294,6 +289,9 @@ class MusicService :
 
     @Inject
     lateinit var widgetManager: vivimusicWidgetManager
+
+    @Inject
+    lateinit var queuePersistence: QueuePersistence
 
     @Inject
     lateinit var listenTogetherManager: com.music.vivi.listentogether.ListenTogetherManager
@@ -621,6 +619,8 @@ class MusicService :
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    widgetScreenOn = false
+                    updateWidgetProgressTimer()
                     if (!player.isPlaying) {
                         scope.launch(Dispatchers.IO) {
                             discordRpc?.closeRPC()
@@ -628,6 +628,9 @@ class MusicService :
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    widgetScreenOn = true
+                    updateWidgetProgress()
+                    updateWidgetProgressTimer()
                     if (player.isPlaying) {
                         scope.launch {
                             currentSong.value?.let { song ->
@@ -947,10 +950,7 @@ class MusicService :
             }
         }
 
-        currentSong.debounce(1000).collect(scope) { song ->
-            updateNotification()
-            updateWidgetUI(player.isPlaying)
-        }
+        currentSong.debounce(1000).collect(scope) { updateNotification() }
 
         combine(
             currentMediaMetadata.distinctUntilChangedBy { it?.id },
@@ -1160,6 +1160,8 @@ class MusicService :
                 newPlayer.prepare()
 
                 player = newPlayer
+                requestQueueSave(queueChanged = true)
+                updateQueueCheckpointTimer()
                 setupLoudnessEnhancer()
                 applyPrimaryVolume()
                 _playerFlow.value = newPlayer
@@ -1286,112 +1288,8 @@ class MusicService :
                 scheduleCrossfade()
             }
 
-        if (dataStore.get(PersistentQueueKey, true)) {
-            val queueFile = filesDir.resolve(PERSISTENT_QUEUE_FILE)
-            if (queueFile.exists()) {
-                runCatching {
-                    queueFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistQueue
-                        }
-                    }
-                }.onSuccess { queue ->
-                    runCatching {
-                        // Convert back to proper queue type
-                        val restoredQueue = queue.toQueue()
-                        // Wait for player initialization before playing
-                        scope.launch {
-                            playerInitialized.first { it }
-                            if (isActive) {
-                                playQueue(
-                                    queue = restoredQueue,
-                                    playWhenReady = false,
-                                )
-                            }
-                        }
-                    }.onFailure { error ->
-                        Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
-                        clearPersistedQueueFiles()
-                    }
-                }.onFailure { error ->
-                    Timber.tag(TAG).w(error, "Failed to read persisted queue, clearing data")
-                    clearPersistedQueueFiles()
-                }
-            }
-
-            val automixFile = filesDir.resolve(PERSISTENT_AUTOMIX_FILE)
-            if (automixFile.exists()) {
-                runCatching {
-                    automixFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistQueue
-                        }
-                    }
-                }.onSuccess { queue ->
-                    runCatching {
-                        automixItems.value = queue.items.map { it.toMediaItem() }
-                    }.onFailure { error ->
-                        Timber.tag(TAG).w(error, "Failed to restore automix queue, clearing data")
-                        clearPersistedQueueFiles()
-                    }
-                }.onFailure { error ->
-                    Timber.tag(TAG).w(error, "Failed to read automix queue, clearing data")
-                    clearPersistedQueueFiles()
-                }
-            }
-
-            // Restore player state
-            val playerStateFile = filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE)
-            if (playerStateFile.exists()) {
-                runCatching {
-                    playerStateFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistPlayerState
-                        }
-                    }
-                }.onSuccess { playerState ->
-                    // Restore player settings after queue is loaded
-                    scope.launch {
-                        delay(1000) // Wait for queue to be loaded
-                        // Don't restore repeat/shuffle from playerState as they are already set from DataStore (source of truth)
-                        // player.repeatMode = playerState.repeatMode
-                        // player.shuffleModeEnabled = playerState.shuffleModeEnabled
-                        playerVolume.value = playerState.volume
-
-                        // Restore position if it's still valid
-                        if (playerState.currentMediaItemIndex < player.mediaItemCount) {
-                            player.seekTo(playerState.currentMediaItemIndex, playerState.currentPosition)
-                        }
-
-                        // Trigger initial load of radio filter chips for the restored song
-                        refreshChipsForCurrentSong()
-                    }
-                }.onFailure { error ->
-                    Timber.tag(TAG).w(error, "Failed to read player state, clearing data")
-                    clearPersistedQueueFiles()
-                }
-            }
-        }
-
-        // Save queue periodically to prevent queue loss from crash or force kill
-        scope.launch {
-            while (isActive) {
-                delay(30.seconds)
-                if (dataStore.get(PersistentQueueKey, true)) {
-                    saveQueueToDisk()
-                }
-            }
-        }
-
-        // Save queue more frequently when playing to ensure state is preserved
-        scope.launch {
-            while (isActive) {
-                delay(10.seconds)
-                if (dataStore.get(PersistentQueueKey, true) && player.isPlaying) {
-                    saveQueueToDisk()
-                }
-            }
-        }
+        observeQueuePersistence()
+        observeWidgets()
     }
 
     private fun createExoPlayer(): ExoPlayer {
@@ -1581,18 +1479,6 @@ class MusicService :
             audioFocusRequest?.let { request ->
                 audioManager.abandonAudioFocusRequest(request)
                 hasAudioFocus = false
-            }
-        }
-    }
-
-    private fun clearPersistedQueueFiles() {
-        val directory = filesDir
-        applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            queueFileLock.withLock {
-                withContext(Dispatchers.IO) {
-                    listOf(PERSISTENT_QUEUE_FILE, PERSISTENT_AUTOMIX_FILE, PERSISTENT_PLAYER_STATE_FILE)
-                        .forEach { AtomicFile(directory.resolve(it)).delete() }
-                }
             }
         }
     }
@@ -2796,10 +2682,7 @@ class MusicService :
         // Pre-resolve the next track's stream URL so the transition feels instant
         prefetchNextTrack()
 
-        // Save state when media item changes
-        if (dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
-        }
+
     }
 
     /**
@@ -2970,10 +2853,7 @@ class MusicService :
             }
         }
 
-        // Save state when playback state changes (but not during silence skipping)
-        if (dataStore.get(PersistentQueueKey, true) && !isSilenceSkipping) {
-            saveQueueToDisk()
-        }
+
 
         if (playbackState == Player.STATE_READY) {
             consecutivePlaybackErr = 0
@@ -3020,6 +2900,10 @@ class MusicService :
         setupLoudnessEnhancer()
     }
 
+    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) requestQueueSave(queueChanged = true)
+    }
+
     override fun onEvents(
         player: Player,
         events: Player.Events,
@@ -3055,14 +2939,38 @@ class MusicService :
             currentMediaMetadata.value = player.currentMetadata
         }
 
-        // Widget and Discord RPC updates
-        if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
-            updateWidgetUI(player.isPlaying)
-            if (player.isPlaying) {
-                startWidgetUpdates()
-            } else {
-                stopWidgetUpdates()
+        if (player === this.player && events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
+            updateQueueCheckpointTimer()
+        }
+        if (player === this.player && events.containsAny(
+                Player.EVENT_IS_PLAYING_CHANGED,
+                Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                Player.EVENT_POSITION_DISCONTINUITY,
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+            )
+        ) {
+            val shuffleChanged = events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)
+            if (shuffleChanged || !isSilenceSkipping) requestQueueSave(queueChanged = shuffleChanged)
+        }
+
+        if (player === this.player) {
+            if (events.containsAny(
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_MEDIA_METADATA_CHANGED,
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                )
+            ) updateWidgetUI()
+            if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED)) {
+                updateWidgetProgress()
             }
+            if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TIMELINE_CHANGED)) {
+                updateWidgetProgressTimer()
+            }
+        }
+
+        // Close Discord RPC when playback pauses.
+        if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED)) {
             if (!player.isPlaying && !events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                 scope.launch {
                     try {
@@ -3118,10 +3026,7 @@ class MusicService :
             }
         }
 
-        // Save state when shuffle mode changes
-        if (dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
-        }
+
     }
 
     override fun onRepeatModeChanged(repeatMode: Int) {
@@ -3132,10 +3037,7 @@ class MusicService :
             }
         }
 
-        // Save state when repeat mode changes
-        if (dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
-        }
+
     }
 
     /**
@@ -4063,7 +3965,6 @@ class MusicService :
                 ).build()
         }
 
-
     override fun onPlaybackStatsReady(
         eventTime: AnalyticsListener.EventTime,
         playbackStats: PlaybackStats,
@@ -4129,77 +4030,163 @@ class MusicService :
         }
     }
 
-    private fun saveQueueToDisk() {
-        if (player.mediaItemCount == 0) {
-            Timber.tag(TAG).d("Skipping queue save - no media items")
-            return
-        }
+    private var queuePersistenceEnabled = false
+    private var queueSaveJob: Job? = null
+    private var queueCheckpointJob: Job? = null
+    private var queueSnapshot: QueueSnapshot? = null
+    private var savedQueueSource: Queue? = null
+    private var savedAutomixSource: List<MediaItem>? = null
+    private var savedQueueIndices = IntArray(0)
+    private var queueChangedSinceSave = true
 
-        try {
-            // Save current queue with proper type information
-            val persistQueue = currentQueue.toPersistQueue(
-                title = queueTitle,
-                items = player.mediaItems.mapNotNull { it.metadata },
-                mediaItemIndex = player.currentMediaItemIndex,
-                position = player.currentPosition
-            )
-
-            val persistAutomix =
-                PersistQueue(
-                    title = "automix",
-                    items = automixItems.value.mapNotNull { it.metadata },
-                    mediaItemIndex = 0,
-                    position = 0,
-                )
-
-            // Save player state
-            val persistPlayerState = PersistPlayerState(
-                playWhenReady = player.playWhenReady,
-                repeatMode = player.repeatMode,
-                shuffleModeEnabled = player.shuffleModeEnabled,
-                volume = playerVolume.value,
-                currentPosition = player.currentPosition,
-                currentMediaItemIndex = player.currentMediaItemIndex,
-                playbackState = player.playbackState
-            )
-
-            val files = listOf(
-                filesDir.resolve(PERSISTENT_QUEUE_FILE) to persistQueue,
-                filesDir.resolve(PERSISTENT_AUTOMIX_FILE) to persistAutomix,
-                filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE) to persistPlayerState,
-            )
-            applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                queueFileLock.withLock {
-                    withContext(Dispatchers.IO) {
-                        files.forEach { (file, value) ->
-                            val atomicFile = AtomicFile(file)
-                            runCatching {
-                                val output = atomicFile.startWrite()
-                                try {
-                                    val objects = ObjectOutputStream(output)
-                                    objects.writeObject(value)
-                                    objects.flush()
-                                    atomicFile.finishWrite(output)
-                                } catch (error: Exception) {
-                                    atomicFile.failWrite(output)
-                                    throw error
-                                }
-                            }.onFailure { reportException(it) }
-                        }
+    private fun observeQueuePersistence() {
+        scope.launch {
+            var restoreOnStart = true
+            dataStore.data.map { it[PersistentQueueKey] ?: true }.distinctUntilChanged().collect { enabled ->
+                if (enabled && restoreOnStart) {
+                    val saved = queuePersistence.load()
+                    if (saved != null && currentQueue === EmptyQueue && player.mediaItemCount == 0) {
+                        runCatching { restoreSavedQueue(saved) }.onFailure(::reportException)
                     }
                 }
+                restoreOnStart = false
+                queuePersistenceEnabled = enabled
+                if (enabled) {
+                    if (player.mediaItemCount > 0) requestQueueSave(queueChanged = true)
+                } else {
+                    queueSaveJob?.cancel()
+                    queueSnapshot = null
+                    queueChangedSinceSave = true
+                    queuePersistence.clear()
+                }
+                updateQueueCheckpointTimer()
             }
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Error during queue save operation")
-            reportException(e)
         }
+        scope.launch {
+            automixItems.drop(1).collect { requestQueueSave() }
+        }
+    }
+
+    private fun restoreSavedQueue(saved: SavedQueue) {
+        val queue = saved.queue
+        val hideExplicit = dataStore.get(HideExplicitKey, false)
+        val hideVideos = dataStore.get(HideVideoSongsKey, false)
+        val visible = queue.items.indices.filter { index ->
+            val item = queue.items[index]
+            !(hideExplicit && item.explicit) && !(hideVideos && item.isVideoSong)
+        }
+        if (visible.isEmpty()) return
+        val indices = IntArray(queue.items.size) { -1 }
+        visible.forEachIndexed { position, index -> indices[index] = position }
+        val resumeIndex = indices.getOrNull(queue.mediaItemIndex)?.takeIf { it >= 0 }
+        val restored = queue.copy(
+            items = visible.map(queue.items::get),
+            mediaItemIndex = resumeIndex ?: 0,
+            position = if (resumeIndex == null) 0 else queue.position.coerceAtLeast(0),
+        )
+        val restoredQueue = restored.toQueue()
+        val items = restoredQueue.items
+        currentQueue = restoredQueue
+        queueTitle = restored.title
+        originalQueueSize = items.size
+        player.playWhenReady = false
+        player.setMediaItems(items, restored.mediaItemIndex, restored.position)
+        if (player.shuffleModeEnabled) {
+            val order = saved.snapshot.shuffleOrder
+                ?.mapNotNull { indices.getOrNull(it)?.takeIf { index -> index >= 0 } }
+                ?.takeIf { it.size == items.size && it.toSet().size == items.size }
+            if (order != null) {
+                player.setShuffleOrder(DefaultShuffleOrder(order.toIntArray(), System.currentTimeMillis()))
+            } else {
+                applyShuffleOrder(restored.mediaItemIndex, items.size, dataStore.get(ShufflePlaylistFirstKey, false))
+            }
+        }
+        saved.legacyVolume?.let { playerVolume.value = it }
+        automixItems.value = saved.snapshot.automix?.items.orEmpty().map { it.toMediaItem() }
+        player.prepare()
+        refreshChipsForCurrentSong()
+    }
+
+    private fun requestQueueSave(queueChanged: Boolean = false) {
+        if (!queuePersistenceEnabled) return
+        queueChangedSinceSave = queueChangedSinceSave || queueChanged
+        if (queueSaveJob?.isActive == true) return
+        queueSaveJob = scope.launch {
+            delay(250)
+            saveQueueCheckpoint()
+        }
+    }
+
+    private fun updateQueueCheckpointTimer() {
+        if (!queuePersistenceEnabled || !player.isPlaying) {
+            queueCheckpointJob?.cancel()
+            queueCheckpointJob = null
+            return
+        }
+        if (queueCheckpointJob?.isActive == true) return
+        queueCheckpointJob = scope.launch {
+            while (isActive) {
+                delay(10.seconds)
+                saveQueueCheckpoint()
+            }
+        }
+    }
+
+    private fun saveQueueCheckpoint() {
+        if (player.mediaItemCount == 0) {
+            if (queueSnapshot != null) queuePersistence.clear()
+            queueSnapshot = null
+            queueChangedSinceSave = true
+            return
+        }
+        val rawIndex = player.currentMediaItemIndex
+        val automix = automixItems.value
+        if (queueSnapshot == null || queueChangedSinceSave || savedQueueSource !== currentQueue ||
+            savedAutomixSource !== automix || queueSnapshot?.queue?.title != queueTitle
+        ) {
+            val items = ArrayList<MediaMetadata>(player.mediaItemCount)
+            savedQueueIndices = IntArray(player.mediaItemCount) { index ->
+                player.getMediaItemAt(index).metadata?.let {
+                    val storedIndex = items.size
+                    items.add(it)
+                    storedIndex
+                } ?: -1
+            }
+            if (items.isEmpty()) return
+            val index = savedQueueIndices.getOrNull(rawIndex)?.takeIf { it >= 0 }
+            val queue = currentQueue.toPersistQueue(
+                title = queueTitle,
+                items = items,
+                mediaItemIndex = index ?: 0,
+                position = if (index == null) 0 else player.currentPosition.coerceAtLeast(0),
+            )
+            val shuffle = if (player.shuffleModeEnabled) {
+                getCurrentShuffleOrderIndices(player)?.asIterable()
+                    ?.mapNotNull { savedQueueIndices.getOrNull(it)?.takeIf { i -> i >= 0 } }
+            } else null
+            queueSnapshot = QueueSnapshot(
+                revision = java.util.UUID.randomUUID().toString(),
+                queue = queue,
+                automix = automix.takeIf { it.isNotEmpty() }?.let {
+                    PersistQueue("automix", it.mapNotNull { item -> item.metadata }, 0, 0)
+                },
+                shuffleOrder = shuffle,
+            )
+            savedQueueSource = currentQueue
+            savedAutomixSource = automix
+            queueChangedSinceSave = false
+        }
+        val snapshot = queueSnapshot ?: return
+        val index = savedQueueIndices.getOrNull(rawIndex)?.takeIf { it >= 0 }
+        queuePersistence.save(SavedQueue(
+            snapshot,
+            index?.let { QueueCheckpoint(snapshot.revision, it, player.currentPosition.coerceAtLeast(0)) },
+        ))
     }
 
     override fun onDestroy() {
         isRunning = false
-        if (::player.isInitialized && dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
-        }
+        if (::player.isInitialized && queuePersistenceEnabled) saveQueueCheckpoint()
         scope.cancel()
 
         try {
@@ -4270,7 +4257,6 @@ class MusicService :
         player.release()
     }
 
-
     override fun onBind(intent: Intent?) = super.onBind(intent) ?: binder
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -4331,10 +4317,10 @@ class MusicService :
                 if (castHandler?.isCasting?.value == true) {
                     val wasPlaying = castHandler.castIsPlaying.value
                     if (wasPlaying) castHandler.pause() else castHandler.play()
-                    updateWidgetUI(!wasPlaying)
+                    updateWidgetUI()
                 } else {
                     if (player.isPlaying) player.pause() else player.play()
-                    updateWidgetUI(player.isPlaying)
+                    updateWidgetUI()
                 }
             }
             MusicWidgetReceiver.ACTION_LIKE -> {
@@ -4345,67 +4331,115 @@ class MusicService :
                     cancelCrossfadeIfActive()
                     player.seekToNext()
                 }
-                updateWidgetUI(player.isPlaying)
+                updateWidgetUI()
             }
             MusicWidgetReceiver.ACTION_PREVIOUS -> {
                 if (!manualSkipToPreviousWithCrossfade()) {
                     cancelCrossfadeIfActive()
                     player.seekToPrevious()
                 }
-                updateWidgetUI(player.isPlaying)
+                updateWidgetUI()
             }
-            MusicWidgetReceiver.ACTION_UPDATE_WIDGET -> {
-                updateWidgetUI(player.isPlaying)
-            }
+            MusicWidgetReceiver.ACTION_UPDATE_WIDGET,
+            com.music.vivi.widget.TurntableWidgetReceiver.ACTION_UPDATE_TURNTABLE_WIDGET -> refreshWidgetHosts()
         }
 
         return super.onStartCommand(intent, flags, startId)
     }
 
-    /**
-     * Updates all app widgets with current playback state
-     */
-    private fun updateWidgetUI(isPlaying: Boolean) {
+    private val widgetRefreshes = Channel<Unit>(Channel.CONFLATED)
+    private var widgetProgressJob: Job? = null
+    private var widgetScreenOn = false
+
+    private fun observeWidgets() {
+        widgetScreenOn = getSystemService(PowerManager::class.java)?.isInteractive ?: true
         scope.launch {
-            try {
-                val songData = currentSong.value
-                val song = songData?.song
-                val songTitle = song?.title ?: getString(R.string.no_song_playing)
-                val artistName = songData?.artists?.joinToString(", ") { it.name } ?: getString(R.string.tap_to_open)
-                val isLiked = songData?.song?.liked == true
-
-                widgetManager.updateWidgets(
-                    title = songTitle,
-                    artist = artistName,
-                    artworkUri = song?.thumbnailUrl,
-                    isPlaying = isPlaying,
-                    isLiked = isLiked,
-                    duration = if (player.duration != C.TIME_UNSET) player.duration else 0,
-                    currentPosition = player.currentPosition
-                )
-            } catch (e: Exception) {
-                // Widget not added to home screen or other error
-            }
+            vivimusicWidgetManager.hostChanges.collect { refreshWidgetHosts() }
         }
-    }
-
-    private var widgetUpdateJob: Job? = null
-
-    private fun startWidgetUpdates() {
-        widgetUpdateJob?.cancel()
-        widgetUpdateJob = scope.launch {
-            while (isActive) {
-                if (player.isPlaying) {
-                    updateWidgetUI(true)
+        scope.launch {
+            currentSong.map { it?.song?.let { song -> song.id to song.liked } }
+                .distinctUntilChanged()
+                .collect { updateWidgetUI() }
+        }
+        scope.launch {
+            for (ignored in widgetRefreshes) {
+                if (!widgetManager.hasWidgets) continue
+                val metadata = player.currentMetadata
+                val song = currentSong.value?.song?.takeIf { it.id == metadata?.id }
+                val cast = castConnectionHandler?.takeIf { it.isCasting.value }
+                try {
+                    widgetManager.updateWidgets(
+                        title = metadata?.title ?: getString(R.string.no_song_playing),
+                        artist = metadata?.artists?.joinToString(", ") { it.name } ?: getString(R.string.tap_to_open),
+                        artworkUri = metadata?.thumbnailUrl,
+                        isPlaying = cast?.castIsPlaying?.value ?: player.isPlaying,
+                        isLiked = song?.liked == true,
+                        duration = cast?.castDuration?.value ?: player.duration,
+                        currentPosition = cast?.castPosition?.value ?: player.currentPosition,
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.tag(TAG).w(e, "Unable to update playback widgets")
                 }
-                delay(200)
             }
+        }
+        refreshWidgetHosts()
+    }
+
+    private fun observeCastWidgetState(cast: CastConnectionHandler) {
+        scope.launch {
+            combine(cast.isCasting, cast.castIsPlaying, cast.castDuration) { casting, playing, duration ->
+                Triple(casting, playing, duration)
+            }
+                .distinctUntilChanged()
+                .collect {
+                    updateWidgetUI()
+                    updateWidgetProgressTimer()
+                }
         }
     }
 
-    private fun stopWidgetUpdates() {
-        widgetUpdateJob?.cancel()
-        widgetUpdateJob = null
+    private fun refreshWidgetHosts() {
+        runCatching { widgetManager.refreshHosts() }.onFailure(::reportException)
+        updateWidgetUI()
+        updateWidgetProgressTimer()
+    }
+
+    private fun updateWidgetUI() {
+        if (widgetManager.hasWidgets) widgetRefreshes.trySend(Unit)
+    }
+
+    private fun updateWidgetProgress() {
+        if (!widgetScreenOn || !widgetManager.hasProgressWidgets) return
+        val cast = castConnectionHandler?.takeIf { it.isCasting.value }
+        runCatching {
+            widgetManager.updateProgress(
+                position = cast?.castPosition?.value ?: player.currentPosition,
+                duration = cast?.castDuration?.value ?: player.duration,
+            )
+        }.onFailure {
+            widgetProgressJob?.cancel()
+            Timber.tag(TAG).w(it, "Unable to update widget progress")
+        }
+    }
+
+    private fun updateWidgetProgressTimer() {
+        val cast = castConnectionHandler?.takeIf { it.isCasting.value }
+        val playing = cast?.castIsPlaying?.value ?: player.isPlaying
+        val duration = cast?.castDuration?.value ?: player.duration
+        if (!widgetScreenOn || !widgetManager.hasProgressWidgets || !playing || duration <= 0L) {
+            widgetProgressJob?.cancel()
+            widgetProgressJob = null
+            return
+        }
+        if (widgetProgressJob?.isActive == true) return
+        widgetProgressJob = scope.launch {
+            while (isActive) {
+                delay(1000)
+                updateWidgetProgress()
+            }
+        }
     }
 
     private fun shareSong() {
@@ -4453,7 +4487,7 @@ class MusicService :
     private fun initializeCast() {
         if (dataStore.get(com.music.vivi.constants.EnableGoogleCastKey, true)) {
             try {
-                castConnectionHandler = CastConnectionHandler(this, scope, this)
+                castConnectionHandler = CastConnectionHandler(this, scope, this).also(::observeCastWidgetState)
                 castConnectionHandler?.initialize()
                 timber.log.Timber.d("Google Cast initialized")
             } catch (e: Exception) {
@@ -4461,7 +4495,6 @@ class MusicService :
             }
         }
     }
-
 
     override fun onPositionDiscontinuity(
         oldPosition: Player.PositionInfo,
@@ -4921,7 +4954,7 @@ class MusicService :
                 if (completed && secondaryPlayer === nextPlayer) {
                     detachFadeListener()
                     nextPlayer.playbackParameters = currentPlayer.playbackParameters
-                    finalizeCrossfadeSwap(currentPlayer, nextPlayer)
+                    finalizeCrossfadeSwap(currentPlayer, nextPlayer, trigger)
                 }
             } finally {
                 if (secondaryPlayer === nextPlayer) cancelCrossfadeIfActive()
@@ -5027,7 +5060,7 @@ class MusicService :
         return false
     }
 
-    private fun finalizeCrossfadeSwap(oldPlayer: ExoPlayer, newPlayer: ExoPlayer) {
+    private fun finalizeCrossfadeSwap(oldPlayer: ExoPlayer, newPlayer: ExoPlayer, trigger: CrossfadeTrigger) {
         val incomingMeta = newPlayer.currentMetadata
         Timber.tag(TAG).d("finalizeCrossfadeSwap: swapping to ${incomingMeta?.title} (id=${incomingMeta?.id})")
 
@@ -5086,14 +5119,14 @@ class MusicService :
         sleepTimer.notifySongTransition()
 
         updateNotification()
-        updateWidgetUI(player.isPlaying)
+        updateWidgetUI()
+        updateWidgetProgressTimer()
 
         scheduleCrossfade()
         maybeLoadMore(Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
         prefetchNextTrack()
-        if (dataStore.get(PersistentQueueKey, true)) {
-            saveQueueToDisk()
-        }
+        requestQueueSave(queueChanged = trigger != CrossfadeTrigger.AUTO)
+        updateQueueCheckpointTimer()
         scrobbleManager?.onSongStop()
         if (player.playWhenReady && player.playbackState == Player.STATE_READY) {
             scrobbleManager?.onSongStart(player.currentMetadata, duration = player.duration)
@@ -5141,7 +5174,6 @@ class MusicService :
     }
 
     companion object {
-        private val queueFileLock = Mutex()
         const val ROOT = "root"
         const val SONG = "song"
         const val ARTIST = "artist"
@@ -5156,9 +5188,6 @@ class MusicService :
         const val ERROR_CODE_NO_STREAM = 1000001
         const val CHUNK_LENGTH = 512 * 1024L
         const val PREFETCH_AUDIO_BYTES = 256 * 1024L
-        const val PERSISTENT_QUEUE_FILE = "persistent_queue.data"
-        const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
-        const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
         const val MAX_CONSECUTIVE_ERR = 5
         const val MAX_RETRY_COUNT = 10
 

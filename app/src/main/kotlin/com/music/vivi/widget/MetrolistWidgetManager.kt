@@ -25,9 +25,10 @@ import coil3.request.crossfade
 import coil3.toBitmap
 import com.music.vivi.MainActivity
 import com.music.vivi.R
-import com.music.vivi.db.MusicDatabase
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,7 +36,6 @@ import javax.inject.Singleton
 @Singleton
 class vivimusicWidgetManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val database: MusicDatabase
 ) {
     private val imageLoader by lazy {
         ImageLoader.Builder(context)
@@ -48,6 +48,54 @@ class vivimusicWidgetManager @Inject constructor(
     private var cachedAlbumArt: Bitmap? = null
     private var cachedCircularAlbumArt: Bitmap? = null
 
+    private data class Hosts(
+        val musicIds: IntArray = intArrayOf(),
+        val turntableIds: IntArray = intArrayOf(),
+        val progressIds: IntArray = intArrayOf(),
+    )
+
+    private var hosts = Hosts()
+    val hasWidgets: Boolean get() = hosts.musicIds.isNotEmpty() || hosts.turntableIds.isNotEmpty()
+    val hasProgressWidgets: Boolean get() = hosts.progressIds.isNotEmpty()
+
+    fun refreshHosts() {
+        val manager = AppWidgetManager.getInstance(context)
+        val music = manager.getAppWidgetIds(ComponentName(context, MusicWidgetReceiver::class.java))
+        val turntable = manager.getAppWidgetIds(ComponentName(context, TurntableWidgetReceiver::class.java))
+        val progress = music.filter { id ->
+            manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) >= 100
+        }.toIntArray()
+        hosts = Hosts(music, turntable, progress)
+        if (!hasWidgets) {
+            cachedArtworkUri = null
+            cachedAlbumArt = null
+            cachedCircularAlbumArt = null
+        }
+    }
+
+    fun updateProgress(position: Long, duration: Long) {
+        val ids = hosts.progressIds
+        if (ids.isEmpty()) return
+        val views = RemoteViews(context.packageName, R.layout.widget_music_player)
+        setProgress(views, position, duration)
+        AppWidgetManager.getInstance(context).partiallyUpdateAppWidget(ids, views)
+    }
+
+    private fun setProgress(views: RemoteViews, position: Long, duration: Long) {
+        val level = if (duration > 0) {
+            ((position.coerceIn(0L, duration).toDouble() / duration) * 10000).toInt()
+        } else 0
+        views.setInt(R.id.widget_progress_fill, "setImageLevel", level)
+    }
+
+    companion object {
+        internal val hostChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+        internal fun requestHostRefresh() {
+            hostChanges.tryEmit(Unit)
+        }
+    }
+
     suspend fun updateWidgets(
         title: String,
         artist: String,
@@ -57,30 +105,26 @@ class vivimusicWidgetManager @Inject constructor(
         duration: Long = 0,
         currentPosition: Long = 0
     ) {
-        val appWidgetManager = AppWidgetManager.getInstance(context)
+        val targets = hosts
+        if (targets.musicIds.isEmpty() && targets.turntableIds.isEmpty()) return
+        val manager = AppWidgetManager.getInstance(context)
 
         // Use cached album art if URI hasn't changed, otherwise load new one
         val albumArt: Bitmap?
-        val circularAlbumArt: Bitmap?
-        
         if (artworkUri != null && artworkUri == cachedArtworkUri && cachedAlbumArt != null) {
             albumArt = cachedAlbumArt
-            circularAlbumArt = cachedCircularAlbumArt
         } else {
             albumArt = artworkUri?.let { loadAlbumArt(it, 300) }
-            circularAlbumArt = albumArt?.let { getCircularBitmap(it) }
             // Update cache
             cachedArtworkUri = artworkUri
             cachedAlbumArt = albumArt
-            cachedCircularAlbumArt = circularAlbumArt
+            cachedCircularAlbumArt = null
         }
 
-        // Update main music player widgets
-        val componentName = ComponentName(context, MusicWidgetReceiver::class.java)
-        val widgetIds = appWidgetManager.getAppWidgetIds(componentName)
-        if (widgetIds.isNotEmpty()) {
-            widgetIds.forEach { widgetId ->
-                val options = appWidgetManager.getAppWidgetOptions(widgetId)
+        if (targets !== hosts) return
+        if (targets.musicIds.isNotEmpty()) {
+            targets.musicIds.forEach { widgetId ->
+                val options = manager.getAppWidgetOptions(widgetId)
                 val views = createRemoteViewsForSize(
                     options,
                     title,
@@ -91,21 +135,20 @@ class vivimusicWidgetManager @Inject constructor(
                     duration,
                     currentPosition
                 )
-                appWidgetManager.updateAppWidget(widgetId, views)
+                manager.updateAppWidget(widgetId, views)
             }
         }
 
-        // Update turntable widgets
-        val turntableComponentName = ComponentName(context, TurntableWidgetReceiver::class.java)
-        val turntableWidgetIds = appWidgetManager.getAppWidgetIds(turntableComponentName)
-        if (turntableWidgetIds.isNotEmpty()) {
+        if (targets.turntableIds.isNotEmpty()) {
+            val circularAlbumArt = cachedCircularAlbumArt ?: albumArt?.let(::getCircularBitmap)
+            cachedCircularAlbumArt = circularAlbumArt
             val turntableViews = createTurntableRemoteViews(
                 circularAlbumArt,
                 isPlaying,
                 isLiked
             )
-            turntableWidgetIds.forEach { widgetId ->
-                appWidgetManager.updateAppWidget(widgetId, turntableViews)
+            targets.turntableIds.forEach { widgetId ->
+                manager.updateAppWidget(widgetId, turntableViews)
             }
         }
     }
@@ -174,13 +217,7 @@ class vivimusicWidgetManager @Inject constructor(
         val likeIcon = if (isLiked) R.drawable.ic_widget_heart_nav else R.drawable.ic_widget_heart_outline_nav
         views.setImageViewResource(R.id.widget_like_button, likeIcon)
 
-        // Set Progress Level
-        if (duration > 0) {
-            val level = ((currentPosition.toDouble() / duration.toDouble()) * 10000).toInt()
-            views.setInt(R.id.widget_progress_fill, "setImageLevel", level)
-        } else {
-            views.setInt(R.id.widget_progress_fill, "setImageLevel", 0)
-        }
+        setProgress(views, currentPosition, duration)
 
         // Set click intents
         views.setOnClickPendingIntent(R.id.widget_album_art, getOpenAppIntent())
@@ -201,6 +238,8 @@ class vivimusicWidgetManager @Inject constructor(
                     .build()
                 val result = imageLoader.execute(request)
                 result.image?.toBitmap()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null
             }

@@ -15,44 +15,25 @@ import com.music.vivi.playback.MusicService
 
 class MusicWidgetReceiver : AppWidgetProvider() {
 
-    override fun onUpdate(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray
-    ) {
-        // Only trigger update through MusicService if it's already running
-        // This prevents BackgroundServiceStartNotAllowedException on Android 14+
-        if (MusicService.isRunning) {
-            val intent = Intent(context, MusicService::class.java).apply {
-                action = ACTION_UPDATE_WIDGET
-            }
-            try {
-                context.startService(intent)
-            } catch (e: Exception) {
-                // Service might be restricted in background
-            }
-        }
-        // If service is not running, widget shows default layout until user opens app
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        vivimusicWidgetManager.requestHostRefresh()
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        vivimusicWidgetManager.requestHostRefresh()
+    }
+
+    override fun onDisabled(context: Context) {
+        vivimusicWidgetManager.requestHostRefresh()
     }
 
     override fun onAppWidgetOptionsChanged(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetId: Int,
-        newOptions: Bundle
+        newOptions: Bundle,
     ) {
-        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        // Trigger widget update when size changes
-        if (MusicService.isRunning) {
-            val intent = Intent(context, MusicService::class.java).apply {
-                action = ACTION_UPDATE_WIDGET
-            }
-            try {
-                context.startService(intent)
-            } catch (e: Exception) {
-                // Service might be restricted in background
-            }
-        }
+        vivimusicWidgetManager.requestHostRefresh()
     }
 
     override fun onReceive(context: Context, intent: Intent) {

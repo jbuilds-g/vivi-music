@@ -91,7 +91,7 @@ fun Queue.toPersistQueue(
     }
 }
 
-fun PersistQueue.toQueue(): Queue {
+fun PersistQueue.toQueue(): ListQueue {
     return when (queueType) {
         is QueueType.LIST -> ListQueue(
             title = title,

@@ -89,6 +89,8 @@
 ##──────────────────────────────────────────────────────────────────────────────
 ## 10. Queue / Playback Persistence
 ##──────────────────────────────────────────────────────────────────────────────
+-keep class com.music.vivi.playback.QueueSnapshot { *; }
+-keep class com.music.vivi.playback.QueueCheckpoint { *; }
 -keep class com.music.vivi.models.PersistQueue { *; }
 -keep class com.music.vivi.models.PersistPlayerState { *; }
 -keep class com.music.vivi.models.QueueData { *; }
