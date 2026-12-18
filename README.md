@@ -5,6 +5,7 @@
 
   <h1>VIVI Music</h1>
   <p><strong>More Than Just Music — Your Ultimate Audio Experience</strong></p>
+  <p><em>This fork uses AI to help develop and test changes, including the crossfade improvements.</em></p>
 
   <p align="center">
     <a href="https://github.com/vivizzz007/vivi-music/releases">
