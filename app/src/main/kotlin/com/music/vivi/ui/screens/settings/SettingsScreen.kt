@@ -100,8 +100,8 @@ fun SettingsScreen(
         if (autoUpdateSetting) {
             checkForUpdate(
                 context = context,
-                onSuccess = { _, isAvailable, _, _, _, _, _, _ ->
-                    saveUpdateAvailableState(context, isAvailable)
+                onSuccess = { build ->
+                    saveUpdateAvailableState(context, build != null)
                 },
                 onError = {}
             )

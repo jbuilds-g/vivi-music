@@ -25,7 +25,7 @@ android {
         applicationId = "com.vivi.vivimusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 83
+        versionCode = providers.gradleProperty("forkUpdateVersionCode").orNull?.toInt() ?: 83
         val betaVersionName = project.findProperty("betaVersionName") as String?
         versionName = betaVersionName ?: "7.0.4"
 

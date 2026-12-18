@@ -57,6 +57,9 @@ jobs:
           bash gradlew :app:assembleUniversal${{ matrix.flavor }}Debug --no-configuration-cache --console=plain
           mkdir artifacts
           cp app/build/outputs/apk/universal${{ matrix.flavor }}/debug/*.apk artifacts/Vivi-${{ matrix.flavor }}-universal-debug.apk
+      - name: Set shared update version code
+        if: github.event_name == 'push'
+        run: echo "FORK_UPDATE_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - name: Build and verify optimized release APKs
         if: github.event_name == 'push'
         env:
@@ -76,6 +79,7 @@ jobs:
           expected=$(keytool -exportcert -keystore "$key" -storepass:env STORE_PASSWORD \
             -alias "$KEY_ALIAS" | sha256sum | cut -d' ' -f1)
           bash gradlew :app:assembleUniversal${{ matrix.flavor }}Release -PsplitReleaseApks=true \
+            -PforkUpdateVersionCode="$FORK_UPDATE_VERSION_CODE" \
             --no-configuration-cache --console=plain --max-workers=4 -x lint
           signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
@@ -85,6 +89,7 @@ jobs:
             file=$(jq -er --arg abi "$abi" '.elements[] | select((.filters[0].value // "universal") == $abi) | .outputFile' "$dir/output-metadata.json")
             apk="$dir/$file"
             "$analyzer" manifest application-id "$apk" | grep -Fx com.vivi.vivimusic
+            "$analyzer" manifest version-code "$apk" | grep -Fx "$FORK_UPDATE_VERSION_CODE"
             "$analyzer" manifest debuggable "$apk" | grep -Fx false
             actual=$("$signer" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
             [[ "$actual" == "$expected" ]] || { echo "Unexpected signer for $abi"; exit 1; }
@@ -110,7 +115,22 @@ jobs:
           path: artifacts/Vivi-${{ matrix.flavor }}-x86_64-release.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        id: updater-artifact
         with:
-          name: Vivi-${{ matrix.flavor }}-universal-${{ github.event_name == 'push' && 'release' || 'debug' }}
+          name: Vivi-${{ matrix.flavor }}-universal-${{ github.event_name == 'push' && format('release-vc{0}', env.FORK_UPDATE_VERSION_CODE) || 'debug' }}
           path: artifacts/Vivi-${{ matrix.flavor }}-universal-*.apk
           if-no-files-found: error
+      - name: Verify public updater download
+        if: github.event_name == 'push'
+        env:
+          ARTIFACT_ID: ${{ steps.updater-artifact.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.updater-artifact.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vivi-update-check"
+          cd "$RUNNER_TEMP/vivi-update-check"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            "https://api.github.com/repos/jbuilds-g/vivi-music/actions/artifacts/$ARTIFACT_ID/zip" \
+            --output update.zip
+          printf '%s  update.zip\n' "$ARTIFACT_DIGEST" | sha256sum --check
+          unzip -t update.zip "Vivi-${{ matrix.flavor }}-universal-release.apk"

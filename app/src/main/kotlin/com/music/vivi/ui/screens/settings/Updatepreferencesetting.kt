@@ -47,9 +47,10 @@ import com.music.vivi.ui.component.Material3SettingsItem
 import com.music.vivi.ui.component.ModernSwitch
 import com.music.vivi.ui.utils.backToMain
 import com.music.vivi.vivimusic.updater.getAutoUpdateCheckSetting
-import com.music.vivi.vivimusic.updater.getBetaUpdatesSetting
+import com.music.vivi.vivimusic.updater.UpdateChannel
+import com.music.vivi.vivimusic.updater.getUpdateChannel
 import com.music.vivi.vivimusic.updater.saveAutoUpdateCheckSetting
-import com.music.vivi.vivimusic.updater.saveBetaUpdatesSetting
+import com.music.vivi.vivimusic.updater.saveUpdateChannel
 import com.music.vivi.vivimusic.updater.saveUpdateAvailableState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,7 +61,7 @@ fun UpdatePreferenceSetting(
 ) {
     val context = LocalContext.current
     var autoUpdateEnabled by remember { mutableStateOf(getAutoUpdateCheckSetting(context)) }
-    var betaUpdatesEnabled by remember { mutableStateOf(getBetaUpdatesSetting(context)) }
+    var updateChannel by remember { mutableStateOf(getUpdateChannel(context)) }
 
     val updateAutoCheck: (Boolean) -> Unit = { enabled ->
         autoUpdateEnabled = enabled
@@ -70,9 +71,9 @@ fun UpdatePreferenceSetting(
         }
     }
 
-    val updateBetaChannel: (Boolean) -> Unit = { isBeta ->
-        betaUpdatesEnabled = isBeta
-        saveBetaUpdatesSetting(context, isBeta)
+    val selectChannel: (UpdateChannel) -> Unit = { channel ->
+        updateChannel = channel
+        saveUpdateChannel(context, channel)
     }
 
     Column(
@@ -139,22 +140,22 @@ fun UpdatePreferenceSetting(
                 Material3SettingsItem(
                     leadingContent = {
                         AnimatedRadioButton(
-                            selected = !betaUpdatesEnabled,
+                            selected = updateChannel == UpdateChannel.MAIN,
                             onClick = null
                         )
                     },
-                    title = { Text(stringResource(R.string.update_channel_stable)) },
-                    onClick = { updateBetaChannel(false) }
+                    title = { Text(stringResource(R.string.fork_update_channel_main)) },
+                    onClick = { selectChannel(UpdateChannel.MAIN) }
                 ),
                 Material3SettingsItem(
                     leadingContent = {
                         AnimatedRadioButton(
-                            selected = betaUpdatesEnabled,
+                            selected = updateChannel == UpdateChannel.DEVELOPMENT,
                             onClick = null
                         )
                     },
-                    title = { Text(stringResource(R.string.update_channel_beta)) },
-                    onClick = { updateBetaChannel(true) }
+                    title = { Text(stringResource(R.string.fork_update_channel_development)) },
+                    onClick = { selectChannel(UpdateChannel.DEVELOPMENT) }
                 )
             )
         )
@@ -171,7 +172,7 @@ fun UpdatePreferenceSetting(
                 modifier = Modifier.size(24.dp)
             )
             Text(
-                text = stringResource(R.string.update_channel_beta_info),
+                text = stringResource(R.string.fork_update_channel_info),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 16.dp)

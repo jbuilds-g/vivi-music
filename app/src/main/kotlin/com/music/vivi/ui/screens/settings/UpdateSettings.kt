@@ -49,7 +49,8 @@ import android.widget.Toast
 import androidx.compose.ui.res.pluralStringResource
 import com.music.vivi.vivimusic.updater.getDownloadedApkCount
 import com.music.vivi.vivimusic.updater.clearDownloadedApks
-import com.music.vivi.vivimusic.updater.getBetaUpdatesSetting
+import com.music.vivi.vivimusic.updater.UpdateChannel
+import com.music.vivi.vivimusic.updater.getUpdateChannel
 import com.music.vivi.vivimusic.updater.autoClearOldApks
 import androidx.compose.material3.MaterialTheme
 import com.music.vivi.BuildConfig
@@ -82,7 +83,7 @@ fun UpdateSettings(
 ) {
     val context = LocalContext.current
     var autoUpdateEnabled by remember { mutableStateOf(getAutoUpdateCheckSetting(context)) }
-    var betaUpdatesEnabled by remember { mutableStateOf(getBetaUpdatesSetting(context)) }
+    var updateChannel by remember { mutableStateOf(getUpdateChannel(context)) }
     var isUpdateAvailable by remember { mutableStateOf(getUpdateAvailableState(context)) }
     var apkCount by remember { mutableStateOf(getDownloadedApkCount(context)) }
     var showInfoDialog by remember { mutableStateOf(false) }
@@ -111,7 +112,7 @@ fun UpdateSettings(
                     ) == PackageManager.PERMISSION_GRANTED
                 } else true
                 autoUpdateEnabled = getAutoUpdateCheckSetting(context)
-                betaUpdatesEnabled = getBetaUpdatesSetting(context)
+                updateChannel = getUpdateChannel(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -146,8 +147,8 @@ fun UpdateSettings(
         if (autoUpdateEnabled) {
             checkForUpdate(
                 context = context,
-                onSuccess = { _, isAvailable, _, _, _, _, _, _ ->
-                    saveUpdateAvailableState(context, isAvailable)
+                onSuccess = { build ->
+                    saveUpdateAvailableState(context, build != null)
                 },
                 onError = {}
             )
@@ -218,8 +219,8 @@ fun UpdateSettings(
                             else R.string.update_preferences_manual
                         )
                         val channel = stringResource(
-                            if (betaUpdatesEnabled) R.string.update_channel_beta
-                            else R.string.update_channel_stable
+                            if (updateChannel == UpdateChannel.DEVELOPMENT) R.string.fork_update_channel_development
+                            else R.string.fork_update_channel_main
                         )
                         Text("$mode • $channel")
                     },

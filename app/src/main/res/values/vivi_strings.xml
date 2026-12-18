@@ -1368,6 +1368,13 @@
     <string name="update_preferences_title">Update preferences</string>
     <string name="update_preferences_desc">Auto Update</string>
     <string name="update_channel">Update channel</string>
+    <string name="fork_update_channel_main">Main</string>
+    <string name="fork_update_channel_development">Development</string>
+    <string name="fork_update_channel_info">Main tracks stable builds from the fork. Development tracks preview builds. Only builds newer than your installed version can be installed as updates.</string>
+    <string name="fork_update_no_build">No downloadable build is available for this channel.</string>
+    <string name="fork_update_download">Download update</string>
+    <string name="fork_update_save_apk">Save APK</string>
+    <string name="fork_update_apk_saved">APK saved. Open it from Files to install the update.</string>
     <string name="update_channel_stable">Stable</string>
     <string name="update_channel_beta">Beta</string>
     <string name="update_channel_beta_info">Stable releases are tested for everyday use. Beta releases give early access to new features, though they may contain bugs or unfinished changes.</string>
