@@ -2,7 +2,7 @@ name: Crossfade signed APKs
 
 on:
   push:
-    branches: [feature/crossfade-v2]
+    branches: [development]
   workflow_dispatch:
 
 permissions:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'jbuilds-g/vivi-music' && github.ref == 'refs/heads/feature/crossfade-v2'
+    if: github.repository == 'jbuilds-g/vivi-music' && github.ref == 'refs/heads/development'
     name: Build universal ${{ matrix.flavor }} release
     runs-on: ubuntu-latest
     timeout-minutes: 60
