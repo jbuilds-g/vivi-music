@@ -1,0 +1,33 @@
+name: Sync main into development
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-main-into-development
+
+jobs:
+  sync:
+    if: github.repository == 'jbuilds-g/vivi-music' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+          fetch-depth: 0
+      - name: Merge main into development
+        run: |
+          git fetch --no-tags origin main
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-edit FETCH_HEAD; then
+            echo "::error::Could not merge main into development. Resolve the merge locally and push development."
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/development
